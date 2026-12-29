@@ -238,7 +238,8 @@ test('F12: a failed write leaves no temporary file behind', { skip: process.plat
   assert.deepEqual(filesUnder(w.home).filter((f) => f.endsWith('.tmp')), []);
 });
 
-test('F13: a session id from a file name cannot write to the terminal, and absurd figures are not summed', () => {
+// Windows refuses a control character in a file name, so the name this test needs cannot exist there.
+test('F13: a session id from a file name cannot write to the terminal, and absurd figures are not summed', { skip: process.platform === 'win32' }, () => {
   const w = world();
   writeSession(w, 'bad\u001b[31mname', [answer('x', 'a', 1)]);
   writeSession(w, 'huge', [answer('huge', 'b', 1, { output: 1e308 })]);
@@ -363,7 +364,8 @@ async function dated(w, dates = {}) {
 const reasons = (report) => report.unknown.map((item) => item.reason);
 const grow = (w, session, id) => fs.appendFileSync(writeSession(w, session, [answer(session, session, 1)]), `${answer(session, id, 2)}\n`);
 
-test('R1: a session that grew or failed since its import is named by every report', () => {
+// chmod 0 does not make a file unreadable on Windows, so the unreadable session cannot be made there.
+test('R1: a session that grew or failed since its import is named by every report', { skip: process.platform === 'win32' }, () => {
   const w = world();
   writeSession(w, 'still', [answer('still', 'a', 1)]);
   writeSession(w, 'grown', [answer('grown', 'b', 1)]);

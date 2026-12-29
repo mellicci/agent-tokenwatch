@@ -215,7 +215,8 @@ test('run passes the exit code, signal and output through and sets both variable
   assert.equal(mine, '{"intent":"14","lane":"a"}');
   assert.equal(fallback, mine);
   assert.deepEqual(args, ['--help', '--label']);
-  assert.equal(w.run(['run', '--', 'sh', '-c', 'kill -TERM $$']).signal, 'SIGTERM');
+  // Windows has no POSIX signals: a child there ends with an exit code only.
+  if (process.platform !== 'win32') assert.equal(w.run(['run', '--', 'sh', '-c', 'kill -TERM $$']).signal, 'SIGTERM');
   assert.equal(w.run(['run', '--', 'no-such-command-here']).status, 127);
   assert.equal(w.run(['run', '--label', 'lane=a']).status, 2);
 });
