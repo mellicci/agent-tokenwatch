@@ -217,7 +217,8 @@ test('run passes the exit code, signal and output through and sets both variable
   assert.deepEqual(args, ['--help', '--label']);
   // Windows has no POSIX signals: a child there ends with an exit code only.
   if (process.platform !== 'win32') assert.equal(w.run(['run', '--', 'sh', '-c', 'kill -TERM $$']).signal, 'SIGTERM');
-  assert.equal(w.run(['run', '--', 'no-such-command-here']).status, 127);
+  // Off Windows a missing command is 127; on Windows it goes through cmd.exe (so its built-ins work), which answers 1.
+  assert.equal(w.run(['run', '--', 'no-such-command-here']).status, process.platform === 'win32' ? 1 : 127);
   assert.equal(w.run(['run', '--label', 'lane=a']).status, 2);
 });
 

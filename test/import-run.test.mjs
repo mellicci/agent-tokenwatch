@@ -1257,6 +1257,6 @@ test('an imported row carries only a reason the overlap check can give', () => {
 // the home can be named by CC_TOKENWATCH_HOME, for runtimes that scrub variable names containing TOKEN.
 test('CC_TOKENWATCH_HOME names the home; TOKENWATCH_HOME wins when both are set', async () => {
   const { tokenwatchHome } = await import('../src/config.mjs');
-  assert.equal(tokenwatchHome({ CC_TOKENWATCH_HOME: '/tmp/cc-a' }), path.resolve('/tmp/cc-a'));
-  assert.equal(tokenwatchHome({ CC_TOKENWATCH_HOME: '/tmp/cc-a', TOKENWATCH_HOME: '/tmp/tw-b' }), path.resolve('/tmp/tw-b'));
+  assert.equal(tokenwatchHome({ CC_TOKENWATCH_HOME: '/tmp/cc-a' }), path.normalize('/tmp/cc-a'));
+  assert.equal(tokenwatchHome({ CC_TOKENWATCH_HOME: '/tmp/cc-a', TOKENWATCH_HOME: '/tmp/tw-b' }), path.normalize('/tmp/tw-b'));
 });
