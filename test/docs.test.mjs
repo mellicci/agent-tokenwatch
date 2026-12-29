@@ -143,7 +143,7 @@ test('the threat model names the media types the receiver actually accepts', () 
 // than Claude Code's.
 test('the interface map links current Codex documentation and Codex\'s own skill syntax', () => {
   const map = read('docs/interfaces.md');
-  assert.doesNotMatch(map, /https:\/\/developers\.openai\.com\/codex/,
+  assert.equal(map.includes('https://developers.openai.com/codex'), false,
     'docs/interfaces.md links a Codex page that now redirects');
   const codexRow = map.split('\n').find((line) => line.startsWith('| OpenAI Codex CLI |'));
   assert.ok(codexRow, 'the map has a Codex row');
@@ -156,14 +156,15 @@ test('the interface map links current Codex documentation and Codex\'s own skill
 // The support matrix is a set of claims about evidence: which agent, on which
 // operating system, was seen working, with which version, and when. A claim
 // that outlives its evidence is the drift this file exists to catch, so the
-// README table is generated from docs/support-matrix.json and must be exactly
+// table in docs/support-matrix.md is generated from docs/support-matrix.json and must be exactly
 // what that file renders to. Fix a failure by editing the data file and running
 // `node scripts/support-matrix.mjs --write`, never by editing the table.
-test('the README support matrix is exactly what docs/support-matrix.json renders to', () => {
-  const section = supportMatrixSection(read('README.md'));
-  assert.ok(section !== undefined, 'README.md must carry the generated support-matrix block');
+test('docs/support-matrix.md is exactly what docs/support-matrix.json renders to, and the README points to it', () => {
+  const section = supportMatrixSection(read('docs/support-matrix.md'));
+  assert.ok(section !== undefined, 'docs/support-matrix.md must carry the generated support-matrix block');
+  assert.match(read('README.md'), /\(docs\/support-matrix\.md\)/, 'README.md must link docs/support-matrix.md');
   assert.equal(section, renderSupportMatrix(readSupportMatrix()),
-    'README.md support matrix has drifted from docs/support-matrix.json; run node scripts/support-matrix.mjs --write');
+    'docs/support-matrix.md has drifted from docs/support-matrix.json; run node scripts/support-matrix.mjs --write');
 });
 
 // A level is only as good as what backs it. "Hands-on verified" with no agent
@@ -255,7 +256,7 @@ test('the history import is documented as the one explicit exception, with a map
 
 test('only the import command reaches the modules that open session files, and only the import skill runs it', () => {
   const src = fileURLToPath(new URL('../src/', import.meta.url));
-  const reading = ['run.mjs', 'sessions.mjs', 'reader.mjs', 'probe.mjs', 'undo.mjs'];
+  const reading = ['run.mjs', 'session.mjs', 'sessions.mjs', 'reader.mjs', 'probe.mjs', 'undo.mjs'];
   const importers = [];
   const walk = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -267,7 +268,7 @@ test('only the import command reaches the modules that open session files, and o
     }
   };
   walk(src);
-  assert.deepEqual(importers.sort(), ['cli.mjs -> run.mjs', 'cli.mjs -> undo.mjs']);
+  assert.deepEqual(importers.sort(), ['cli.mjs -> run.mjs', 'cli.mjs -> session.mjs', 'cli.mjs -> undo.mjs']);
   const skills = fileURLToPath(new URL('../skills/', import.meta.url));
   for (const skill of fs.readdirSync(skills)) {
     const file = path.join(skills, skill, 'SKILL.md');

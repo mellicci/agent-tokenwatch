@@ -1,5 +1,102 @@
 # Changelog
 
+## 0.3.0 — 2026-12-29
+
+### Privacy
+
+- **Full accounting reads session files, and only when you turn it on.** The
+  new commands (`sweep`, `import --session`, `cost`, `tree`) read Claude Code and
+  Codex CLI session files when you run them. Claude Code session hooks can also
+  start those imports in the background after each session, but only with
+  `accounting.auto: true` in the config; it is off by default. Only numbers and
+  ids are kept, never prompts, replies, code or file content, and nothing leaves
+  the machine. See docs/privacy-threat-model.md.
+
+### Added
+
+- `install` adds a Codex SessionStart hook (approve it with `/hooks`), so a
+  Codex session carries the labels of the run that started it. `cost` says
+  `codex_hook` and per session `noted`; `doctor` checks the hook.
+- `cost` and `sweep` take `--ids-out FILE`: every unread or left-out session.
+- Unread sessions say why they are listed (`evidence`); with `--folders FILE`
+  a label question sets other work of the same time apart (`other_in_window`).
+- `cost --session <id> --agents | --agent <id>`: what each sub-agent cost.
+- Full accounting from session files: `import --session`, `sweep`, `run` with
+  labels, `cost`, `tree`; Claude Code and Codex CLI.
+- With `accounting.auto: true`, Claude Code session hooks import in the
+  background; `doctor` shows the last
+  sweep, last error, what waits and the store size; `install --repair` brings an
+  older install's hooks up to date.
+- Dated list prices in `prices.json`, with long-prompt tiers; models without a
+  price are named, answers past a tier with no recorded rate are marked
+  `priced_too_low`. A price file without tiers takes them from the shipped list.
+- A session running during `import claude|codex` is deferred and named
+  (`sessions_deferred`) instead of failing the others; `sweep` names what it
+  left for the next one.
+- `analyze` and `export` show an imported row that froze a half-written answer
+  with the session file's figures. Codex figures say `unverified`.
+- `analyze` and `export` include imported sessions the ledger never metered.
+- Labels are kept per time segment; `cost` has `split`, `first_ts`, `last_ts`
+  and `status_line_coverage`. A shared answer belongs to the session the
+  others were forked from, else the older file, and an answer a metered session holds is not
+  counted again.
+- `install --repair` and `uninstall` remove only hook commands that are
+  Tokenwatch's own, never one the settings file held before the install.
+- `run` leaves the terminal's interrupt and quit to the command, and runs it
+  even when the config cannot be read.
+- A failed write leaves no temporary file.
+- An imported session that only grew and was written in the last 15 minutes is
+  `session_still_running`; `as_of_reading: true` says nothing else is missing.
+  One with no record yet is `session_running_not_imported`.
+- A transcript folder that cannot be listed is named; a broken note concerns its
+  own session only; `doctor` names accounting files it cannot read.
+- `cost --session` and `cost --label` read only their own sessions (marker
+  files); a label of a `_run` key covers the runs started inside it, and a child
+  with its own label counts for that one only.
+- `sweep --folder|--label|--session` imports only what a run can own and lists
+  the rest; `--budget`; one sweep of a scope at a time.
+- Every report (`cost`, `tree`, `analyze`, `export`) names what is missing:
+  sessions not imported or changed since, unreadable accounting files, rejected
+  lines. Answers whose session cannot be told are marked `shared_answers`.
+- One install, repair or uninstall at a time. A dangling settings link and odd
+  `hooks` values are refused with a plain message.
+- `import claude|codex|copilot` imports headless sessions (`claude -p`) that
+  live capture saw without usage, prices imported rows from the price file, and
+  takes `--only-ledger-sessions`; `CC_TOKENWATCH_HOME` is an alias for
+  `TOKENWATCH_HOME`.
+
+### Changed
+
+- A label key is any lower-case identifier (a letter, then letters, digits or
+  `_`, at most 32), at most 16 labels per run; values stay short words. A key
+  ending in `_run` also covers the runs started inside it.
+- The support matrix moved from the README to `docs/support-matrix.md`; the
+  test that holds it to `docs/support-matrix.json` now checks that file.
+
+## 0.2.1 — 2026-09-28
+
+### Security
+
+- **Settings, skill backups, import mappings and lock files are checked and
+  read through one open handle.** Each used to check the path - its type or
+  size - and then read the path again, so a file swapped in between was read
+  unchecked. A directory, a FIFO or other non-regular file, an oversized file
+  and, for skill backups and lock files, a symbolic link are now refused before
+  anything is read, with the same messages as before. A FIFO left at one of
+  those paths is refused at once instead of hanging the command.
+
+### Repository
+
+- **The workflow actions run on Node 24.** `actions/checkout` 7.0.1,
+  `actions/setup-node` 7.0.0 and `github/codeql-action` 4.38.2, still pinned by
+  commit; the releases they replace ran on the deprecated Node 20 runtime.
+- **Publishing uses the npm that ships with Node 24** instead of installing
+  `npm@latest` into the job that can publish, and stops when that npm is too
+  old for trusted publishing.
+- **`package.json` is written the way npm publishes it**, so a publish no
+  longer warns that it corrected the `bin` paths and the repository URL.
+- The static-analysis findings in the tests are cleared.
+
 ## 0.2.0 — 2026-09-28
 
 ### History import

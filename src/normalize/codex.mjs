@@ -1,7 +1,7 @@
 import { looksSensitive } from '../privacy.mjs';
 import { makeEvent } from '../schema.mjs';
 import {
-  byteLength, canonicalUsage, fingerprint, firstNumber, firstString,
+  byteLength, canonicalUsage, fingerprint, firstString,
   firstValue, hasUsage, itemCount, modelIdentity, projectIdentity,
   sessionIdentity, timestamp, turnIdentity
 } from './common.mjs';

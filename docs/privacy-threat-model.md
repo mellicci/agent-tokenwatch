@@ -16,6 +16,12 @@ It does not persist prompts, code, assistant messages, transcripts, local file
 paths, shell commands, environment variables, tool arguments/results, or
 arbitrary OTLP bodies.
 
+The Codex SessionStart hook that `install` adds to the user's `hooks.json` takes
+the session id, the source and the working folder (kept as hashes) from Codex's
+payload, with the labels and parent id from the environment. It prints nothing.
+`--ids-out` writes session ids and times only, mode 0600, to a new file the
+caller names.
+
 The Codex notify relay's record, `codex-relay.json`, holds times, a fixed stage
 name, where the payload came from, and an error's class and system code. It
 never holds an error message, because a JSON parse error quotes the text it
@@ -89,14 +95,26 @@ output says only `rejected_session_id: true`, and the command reports nothing.
 
 ## An explicit history import
 
-`tokenwatch import <claude|codex|copilot>` is the one command that opens an
+Session files are read in two ways (and, once accounting has stored something,
+`cost`, `tree`, `analyze` and `export` list them and look at their sizes and
+dates. Of a file changed in the last 15 minutes, `cost`, `tree`, `analyze` and
+`export` also read two pieces of 4 KiB, to tell growth from a rewrite: they are
+hashed, not parsed, and only the hash is stored, at import. Files are kept under
+a hash of their names, and a name with an `@` in it is never shown as an id.
+A scoped `sweep` also reads the first lines of session files to learn their
+working folder, which it compares and does not keep. The marker files under
+`accounting/index/` are empty; their names hold session ids and label values):
+`tokenwatch import <claude|codex|copilot>`, which runs only when someone types
+it, and full accounting (`import --session`, `sweep`), which runs when someone types
+it and, only if the user set `accounting.auto` to `true` (it is `false` by
+default), is also started by the Claude Code session hooks in the background. Both open an
 agent's session directory: `~/.claude/projects`, `~/.codex/sessions` or
 `~/.copilot/session-state` by default, or `import.<agent>.sessionDir`, with
 `CLAUDE_CONFIG_DIR` and `CODEX_HOME` honoured first. Those files hold the
 user's prompts, the assistant's replies, file paths and tool output. Nothing
-else opens them: no hook, status-line render, `doctor` check or `agents` call
-reads them, and a test holds that to be true. The import runs only when someone
-types it, or when the user invokes the one skill that runs it.
+else opens them: no hook process, status-line render, `doctor` check or `agents`
+call reads them, and a test holds that to be true. A hook only starts the
+separate background command.
 
 **The history-import skill (intent 19).** `tw-import-history` runs
 `tokenwatch import`, and only after the user says yes. No skill reads a session
@@ -151,6 +169,24 @@ as live capture, through a writer of its own that touches no session state.
 rows exactly, after a backup, and only `<agent>`'s: an id that belongs to
 another agent's history is refused and removes nothing. With `--dry-run` it
 writes nothing at all.
+
+### Full accounting: what it reads and keeps
+
+`import --session` and `sweep` read Claude Code transcripts (subagents
+included) and Codex rollouts through the same closed mappings. Beside the
+ledger, in `accounting/`, they keep per session: token counts, model, message
+and request ids, times, subagent ids and types, the salted HMAC of the
+repository and worktree, a branch name of identifier shape (else its HMAC), a
+parent session id, and the labels below. No prompt, reply, code, file content,
+path or email.
+
+Labels come from `TOKENWATCH_LABELS` or `CC_TW_LABELS` in a hook's environment,
+or from `tokenwatch run`. Keys are a fixed list and values short words; anything
+else is dropped and counted. A label is free for the person who sets it to
+choose: do not put a private name in one.
+
+The accounting store is never pruned. Deleting `accounting/` removes all of it
+and leaves the ledger as it was.
 
 ## Threats addressed
 

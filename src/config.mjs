@@ -5,7 +5,9 @@ import { CONFIG_VERSION, DEFAULT_OTLP_PORT } from './constants.mjs';
 import { atomicWriteJson, createJsonExclusively, ensureDir, isWriteRefused, readJsonSettled, resolvePath } from './fs-util.mjs';
 
 export function tokenwatchHome(env = process.env) {
-  return resolvePath(env.TOKENWATCH_HOME || path.join(os.homedir(), '.tokenwatch'));
+  // CC_TOKENWATCH_HOME is a second name for TOKENWATCH_HOME, for runtimes that drop variable names containing TOKEN.
+  // Some never pass either to Codex (measured 2026-12-23), so its hook then writes to the default store.
+  return resolvePath(env.TOKENWATCH_HOME || env.CC_TOKENWATCH_HOME || path.join(os.homedir(), '.tokenwatch'));
 }
 
 export function configPath(env = process.env) {
@@ -61,6 +63,10 @@ export function defaultConfig(env = process.env) {
       codex: { sessionDir: '~/.codex/sessions' },
       copilot: { sessionDir: '~/.copilot/session-state' }
     },
+    // Full token accounting: hooks note labels. Only with `auto: true` do the
+    // Claude Code session hooks also import session files in the background;
+    // off by default, so session files are read only when a person runs a command.
+    accounting: { auto: false },
     paths: {}
   };
 }

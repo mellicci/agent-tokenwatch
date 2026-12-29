@@ -6,7 +6,7 @@ import { IMPORT_READ_CHUNK_BYTES, MAX_IMPORT_LINE_BYTES } from '../constants.mjs
 // is skipped unparsed, and a line that does not parse is skipped; both are
 // counted in `counts`. Nothing from a line ever leaves this function except the
 // parsed record itself: no error text, which from JSON.parse quotes the input.
-export function* readSessionRecords(file, counts = {}, { maxLineBytes = MAX_IMPORT_LINE_BYTES } = {}) {
+export function* readSessionRecords(file, counts = {}, { maxLineBytes = MAX_IMPORT_LINE_BYTES, onUnterminated } = {}) {
   counts.lines ??= 0;
   counts.oversized_lines ??= 0;
   counts.malformed_lines ??= 0;
@@ -64,7 +64,10 @@ export function* readSessionRecords(file, counts = {}, { maxLineBytes = MAX_IMPO
     // A last line with no newline is either complete JSON or a session still
     // being written; a truncated one counts as malformed (FR-40).
     if (size || oversized) {
+      const malformed = counts.malformed_lines;
       const record = finish();
+      // Still being written, or cut: the caller knows which by the file's age.
+      if (counts.malformed_lines > malformed) onUnterminated?.();
       if (record) yield record;
     }
   } finally {

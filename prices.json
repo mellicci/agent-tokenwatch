@@ -1,0 +1,27 @@
+{
+  "version": "2026-12-22",
+  "currency": "USD",
+  "kind": "list prices per million tokens, standard speed, first-party API",
+  "sources": {
+    "anthropic": "Anthropic model table cached 2026-12-10 (platform.claude.com/docs/en/about-claude/pricing). Cache write is 1.25x input (5 minutes) and 2x input (1 hour).",
+    "openai": "openai.com/index/gpt-6-astra and aggregators, 2026-11-13; above 272K input tokens only the input and output rates are known. A ChatGPT login is not billed per token: this is the API-equivalent figure."
+  },
+  "models": [
+    {"agent": "claude-code", "match": "claude-sonnet-5-20*", "source": "anthropic", "date": "2026-12-22", "note": "dated ids of claude-sonnet-5", "input_per_million": 2, "cache_read_per_million": 0.2, "cache_write_5m_per_million": 2.5, "cache_write_1h_per_million": 4, "output_per_million": 10},
+    {"agent": "claude-code", "match": "claude-opus-5-6*", "source": "anthropic", "input_per_million": 4, "cache_read_per_million": 0.2, "cache_write_5m_per_million": 5, "cache_write_1h_per_million": 8, "output_per_million": 20},
+    {"agent": "claude-code", "match": "claude-opus-5-5*", "source": "anthropic", "input_per_million": 4, "cache_read_per_million": 0.2, "cache_write_5m_per_million": 5, "cache_write_1h_per_million": 8, "output_per_million": 20},
+    {"agent": "claude-code", "match": "claude-sonnet-5-6*", "source": "anthropic", "input_per_million": 2, "cache_read_per_million": 0.1, "cache_write_5m_per_million": 2.5, "cache_write_1h_per_million": 4, "output_per_million": 10},
+    {"agent": "claude-code", "match": "claude-sonnet-5-5*", "source": "anthropic", "input_per_million": 2, "cache_read_per_million": 0.1, "cache_write_5m_per_million": 2.5, "cache_write_1h_per_million": 4, "output_per_million": 10},
+    {"agent": "claude-code", "match": "claude-sonnet-5", "source": "anthropic", "input_per_million": 2, "cache_read_per_million": 0.2, "cache_write_5m_per_million": 2.5, "cache_write_1h_per_million": 4, "output_per_million": 10},
+    {"agent": "claude-code", "match": "claude-haiku-5-5*", "source": "anthropic", "input_per_million": 0.1, "cache_read_per_million": 0.01, "cache_write_5m_per_million": 0.125, "cache_write_1h_per_million": 0.2, "output_per_million": 0.5, "above_input_tokens": 100000, "above": {"input_per_million": 0.5, "cache_read_per_million": 0.05, "cache_write_5m_per_million": 0.625, "cache_write_1h_per_million": 1, "output_per_million": 2.5}},
+    {"agent": "claude-code", "match": "claude-haiku-4-5*", "source": "anthropic", "input_per_million": 1, "cache_read_per_million": 0.1, "cache_write_5m_per_million": 1.25, "cache_write_1h_per_million": 2, "output_per_million": 5},
+    {"agent": "claude-code", "match": "claude-fable-5-2*", "source": "anthropic", "input_per_million": 8, "cache_read_per_million": 0.2, "cache_write_5m_per_million": 10, "cache_write_1h_per_million": 16, "output_per_million": 40},
+    {"agent": "claude-code", "match": "claude-fable-5-1*", "source": "anthropic", "input_per_million": 10, "cache_read_per_million": 0.25, "cache_write_5m_per_million": 12.5, "cache_write_1h_per_million": 20, "output_per_million": 50},
+    {"agent": "claude-code", "match": "*fable*", "unknown": true, "date": "2026-12-22", "source": "https://platform.claude.com/docs/en/about-claude/pricing read 2026-12-22", "note": "any other Fable id: no recorded rate, the price stays unknown"},
+    {"agent": "codex-cli", "match": "gpt-6-astra*", "source": "openai", "input_per_million": 10, "cache_read_per_million": 1, "cache_write_per_million": 12.5, "output_per_million": 50, "above_input_tokens": 272000, "above": {"input_per_million": 20, "output_per_million": 75}},
+    {"agent": "codex-cli", "match": "gpt-6.1-sol*", "source": "https://developers.openai.com/api/docs/pricing read 2026-12-22 (standard tier)", "input_per_million": 2, "cache_read_per_million": 0.1, "cache_write_per_million": 2.5, "output_per_million": 10, "above_input_tokens": 272000, "note": "long-context rates above 272000 input tokens are not recorded: such answers are priced too low and marked"},
+    {"agent": "codex-cli", "match": "gpt-6.2-sol*", "source": "https://developers.openai.com/api/docs/pricing read 2026-12-22 (standard tier)", "input_per_million": 2, "cache_read_per_million": 0.1, "cache_write_per_million": 2.5, "output_per_million": 10, "above_input_tokens": 272000, "note": "long-context rates above 272000 input tokens are not recorded: such answers are priced too low and marked"},
+    {"agent": "*", "match": "clef*", "local": true, "input_per_million": 0, "cache_read_per_million": 0, "cache_write_per_million": 0, "output_per_million": 0},
+    {"agent": "*", "match": "bonsai*", "local": true, "input_per_million": 0, "cache_read_per_million": 0, "cache_write_per_million": 0, "output_per_million": 0}
+  ]
+}

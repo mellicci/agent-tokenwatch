@@ -1,4 +1,4 @@
-export const HELP = `agent-tokenwatch 0.2.0
+export const HELP = `agent-tokenwatch 0.3.0
 
 Local, metadata-only token and cost telemetry for Claude Code, Codex CLI, and
 GitHub Copilot CLI. No runtime dependencies; Node.js 20+.
@@ -22,6 +22,16 @@ Commands:
   prune            Remove events older than a duration/date (--retention uses retentionDays)
   repair           Merge exchange fragments left by older versions (--dry-run to preview)
   import           Import an agent's session files as tokens-only history: --check, --dry-run, --since, --undo <mapping id>
+  sweep            Import every session file that is new or has grown (--since 45d, --ids-out FILE, --json)
+                   Scoped to a run: --folder <dir> | --label key=value | --session <id>; --budget <seconds>
+  run              Run a command with labels its child sessions record:
+                   run --label intent=14 --label lane=a -- <command>
+  cost             Tokens and list price: --session <id> | --label key=value ... | --since T --until T
+                   --ids-out FILE writes every unread session (ids and times) to a new file
+                   --folders FILE (also sweep) says per unread session whether it ran in one of them
+                   --session <id> --agents | --agent <id|main> [--rollup]: what each sub-agent cost
+                   --full reads the whole store for a session or label question (a check)
+  tree             One session: main agent, subagents, sessions started from it
   doctor           Check configuration, paths, integrations, and privacy-safe defaults
   config           Show/get/set local configuration
   paths            Print resolved local paths
@@ -58,9 +68,15 @@ Install options:
   --claude-skills <dir>       Override Claude skills directory
   --shared-skills <dir>       Override .agents skills directory
 
+Accounting:
+  tokenwatch import --session <session id or file> [--json]
+  Label keys are lower-case identifiers (at most 16 labels); values are short words.
+  A key ending in _run also covers the runs started inside it.
+
 Import options (tokenwatch import <claude|codex|copilot>):
   --check                     Compare the files' shape and the import with live capture; writes nothing
   --dry-run                   Print what would be imported; writes nothing
+  --only-ledger-sessions      Import only sessions that already have rows in this ledger
   --since <duration|date>     Import responses from this window (default 30d)
   --accept-unverified         Import even when the overlap check cannot verify the numbers
   --mapping <file>            Read the session files through this mapping instead of the kept or bundled one

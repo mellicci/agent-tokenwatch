@@ -1,5 +1,5 @@
-import fs from 'node:fs';
 import { MAX_MAPPING_FILE_BYTES } from '../constants.mjs';
+import { readRegularFile } from '../fs-util.mjs';
 import { USAGE_KEYS } from '../schema.mjs';
 
 // A mapping is data, not code (intent 06, D10): it says where in one agent's
@@ -108,10 +108,9 @@ export function readMapping(source, agent) {
   const invalid = (message, errors) => Object.assign(new Error(message), { code: 'MAPPING_INVALID', errors });
   let text;
   try {
-    if (fs.statSync(source).size > MAX_MAPPING_FILE_BYTES) throw invalid(`the mapping file is larger than Tokenwatch reads (${MAX_MAPPING_FILE_BYTES} bytes)`, ['<file:too_large>']);
-    text = fs.readFileSync(source, 'utf8');
+    ({ text } = readRegularFile(source, { maxBytes: MAX_MAPPING_FILE_BYTES }));
   } catch (error) {
-    if (error.code === 'MAPPING_INVALID') throw error;
+    if (error.code === 'EFBIG') throw invalid(`the mapping file is larger than Tokenwatch reads (${MAX_MAPPING_FILE_BYTES} bytes)`, ['<file:too_large>']);
     throw invalid(`the mapping file could not be read (${typeof error.code === 'string' ? error.code : 'unknown'})`, ['<file:unreadable>']);
   }
   let mapping;

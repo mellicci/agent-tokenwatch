@@ -38,7 +38,7 @@ function callArguments(text, pattern) {
 }
 
 const PROCESS_STARTERS = ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'fork'];
-const escapeName = (name) => name.replace(/[$]/g, '\\$&');
+const escapeName = (name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // Every call in `text` that starts a process: a child_process function called
 // by its own name or a local alias (`import { spawn as run }`), through a

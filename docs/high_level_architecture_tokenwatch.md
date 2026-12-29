@@ -1,4 +1,4 @@
-# Agent Tokenwatch v0.2.0 Architecture - Privacy-Allowlisted Multi-Agent Telemetry Pipeline
+# Agent Tokenwatch v0.2.1 Architecture - Privacy-Allowlisted Multi-Agent Telemetry Pipeline
 
 ## Overview
 
@@ -474,7 +474,7 @@ graph TB
 - `src/export.mjs` - `eventsToCsv()`
 - `src/input.mjs` - `readStdin()` and `readStdinBytes()`, both bounded by `MAX_STDIN_BYTES` (2 MiB), `parseJsonPayload()`
 - `src/spawn.mjs` - `spawnPortable()`; `spawnShellLine()`/`shellLineInvocation()` (one shell line for a `posix`, `cmd`, `bash` or `powershell` shell kind); `findGitBash()` (`CLAUDE_CODE_GIT_BASH_PATH`, else the `bash.exe` beside `git.exe` on `PATH`, else the standard Git install folders); `claudeShell()` (the shell Claude Code runs a command through now: `/bin/sh`, Git Bash, else PowerShell); `findOnPath()` (the file a shell starts for a bare name, honouring `PATHEXT` on Windows; moved here from `src/doctor.mjs`); `killProcessTrees()` (stops composed status commands with everything they started: a process-group `SIGKILL` off Windows, one `taskkill /T /F` for all of them on Windows; only a child Node has not seen exit, so no kill goes to an id the system may have reused)
-- `scripts/support-matrix.mjs` - not part of the CLI; a doc-generation script (`node scripts/support-matrix.mjs --write`) that renders `docs/support-matrix.json`'s dated, per-agent/per-platform verification evidence (hands-on, CI-only, provisional, fixed-not-reverified, untested, each requiring the version/date its level needs) into README's support table
+- `scripts/support-matrix.mjs` - not part of the CLI; a doc-generation script (`node scripts/support-matrix.mjs --write`) that renders `docs/support-matrix.json`'s dated, per-agent/per-platform verification evidence (hands-on, CI-only, provisional, fixed-not-reverified, untested, each requiring the version/date its level needs) into the support table of `docs/support-matrix.md`
 
 **Integration points:**
 - `readStdin()` is the entry point for every hook and plain status-line invocation, and `readStdinBytes()` for a composed one, so the shared byte bound is the first limit any agent payload meets
@@ -482,7 +482,7 @@ graph TB
 - `spawnShellLine()` is used only by `runComposedCommands()` in `src/cli.mjs`; `shellLineInvocation()` also by `doctor`, which probes installed Claude Code commands with it so the probe and the replay cannot diverge; `findGitBash()` is reached through `claudeShell()`, by the installer when it records a Claude compose shell and by `doctor` on every Windows run
 - Every reporting Skill is instructed to run `doctor --json` before drawing conclusions, so `runDoctor`'s check list is effectively part of the Skills' contract
 - `loadConfig()` is called by essentially every command; `normalizeConfig()` is where an out-of-range or unknown setting is brought back to a usable value rather than throwing
-- `test/docs.test.mjs` fails if README's generated support-matrix table drifts from `docs/support-matrix.json`, so a support claim cannot outlive the evidence backing it
+- `test/docs.test.mjs` fails if the generated support-matrix table in `docs/support-matrix.md` drifts from `docs/support-matrix.json`, so a support claim cannot outlive the evidence backing it
 
 **Real challenges:**
 - `spawnPortable()` exists because npm installs a global CLI on Windows as `codex.cmd`, libuv's executable search consults only the bare name, `.com` and `.exe`, never `PATHEXT`, and `CreateProcess` cannot execute a batch file at all - so the naive `spawn('codex', args)` fails with `ENOENT` on exactly the install route the documentation recommends. It deliberately does not use `shell: true`, because Node concatenates rather than quotes arguments in that mode and any argument containing a space would break apart

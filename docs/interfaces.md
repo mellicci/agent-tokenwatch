@@ -169,7 +169,7 @@ a permanent redirect to the pages above.
 - Agent skills for Copilot CLI (directories, `/skill-name`, `/skills list`): https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills
 - GitHub Copilot documentation: https://docs.github.com/en/copilot
 
-### Session files (read only by `tokenwatch import`)
+### Session files (read only by `tokenwatch import` and `tokenwatch sweep`)
 
 None of the three agents documents its session-file format, so these are
 **undocumented; shape recorded**. The evidence for each mapping is a probe

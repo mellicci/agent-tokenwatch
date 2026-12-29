@@ -1,14 +1,16 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import { AGENT_NAMES } from '../constants.mjs';
 import { isWriteRefused } from '../fs-util.mjs';
 import { fingerprint, getPath } from '../normalize/common.mjs';
 import { cleanUsage, makeEvent } from '../schema.mjs';
-import { appendImportedEvents, assertImportedRows, diffCumulativeUsage, readEvents, sessionStateFile } from '../store.mjs';
+import { appendImportedEvents, applyPricing, assertImportedRows, diffCumulativeUsage, loadSessionState, readEvents, sessionStateFile } from '../store.mjs';
 import { applyMapping, readContext } from './apply.mjs';
 import { bundledMapping, resolveMapping } from './override.mjs';
 import { mappingPaths, writableParts } from './mapping.mjs';
 import { overlapCheck } from './overlap.mjs';
+import { codexSessionId } from './discover.mjs';
 import { shapeProbe } from './probe.mjs';
 import { readSessionRecords } from './reader.mjs';
 import { forgetImportRun, writeImportRun } from './runs.mjs';
@@ -140,6 +142,9 @@ function chooseRows(mapping, responses, summaries) {
 // for the overlap check.
 async function ledgerIndex(config, agent, sinceIso) {
   const liveSessions = new Set();
+  // Sessions whose live rows carry tokens or cost. A session with only
+  // hook rows (headless `claude -p`) has none, so it is still imported.
+  const meteredSessions = new Set();
   const importedKeys = new Set();
   const liveRows = [];
   for await (const event of readEvents(config, { agents: [AGENT_NAMES[agent]] })) {
@@ -149,17 +154,52 @@ async function ledgerIndex(config, agent, sinceIso) {
       continue;
     }
     liveSessions.add(event.session_id);
+    if (positive(event.usage) || positive(event.usage_cumulative) || positive(event.billing) || positive(event.billing_cumulative) || Number.isFinite(event.cost?.amount_usd) || Number.isFinite(event.cost?.delta_usd)) {
+      meteredSessions.add(event.session_id);
+    }
     if (event.ts >= sinceIso) liveRows.push(event);
   }
-  return { liveSessions, importedKeys, liveRows };
+  return { liveSessions, meteredSessions, importedKeys, liveRows };
 }
 
-function hasStateFile(config, sessionId) {
-  try { return fs.existsSync(sessionStateFile(config, sessionId)); } catch { return false; }
+// Not just `hasStateFile`, which is true for any session a hook ever touched. A
+// state file only means live capture METERED the session when it holds a running
+// cost or usage total, or a pending turn with figures; hook-only state does not.
+function stateMeters(config, sessionId) {
+  try {
+    if (!fs.existsSync(sessionStateFile(config, sessionId))) return false;
+    const { state } = loadSessionState(config, sessionId);
+    const has = (dict) => Object.keys(dict ?? {}).length > 0;
+    if (has(state.cumulativeCosts) || has(state.cumulativeUsage) || has(state.cumulativeBilling)) return true;
+    for (const turns of Object.values(state.pending ?? {})) {
+      for (const turn of Object.values(turns ?? {})) {
+        if (positive(turn?.event?.usage) || positive(turn?.event?.billing) || Number.isFinite(turn?.costDelta)) return true;
+      }
+    }
+    return false;
+  } catch { return true; }   // unreadable state: assume metered, never risk a double count
+}
+
+function stamp(file) {
+  try {
+    const stat = fs.statSync(file);
+    return `${stat.size}|${stat.mtimeMs}`;
+  } catch {
+    return 'gone';
+  }
+}
+
+// The session a session file belongs to, as `discover.mjs` names it.
+function sessionIdOf(file) {
+  const parts = file.split(path.sep);
+  const at = parts.lastIndexOf('subagents');
+  if (at > 0) return parts[at - 1];
+  const name = path.basename(file, '.jsonl');
+  return name.startsWith('rollout-') ? codexSessionId(file) : name;
 }
 
 export async function runImport(config, {
-  agent, since, dryRun = false, check = false, acceptUnverified = false, mappingFile, env = process.env, now = new Date()
+  agent, since, dryRun = false, check = false, acceptUnverified = false, onlyLedgerSessions = false, mappingFile, env = process.env, now = new Date(), afterRead
 }) {
   const sinceIso = since ?? new Date(0).toISOString();
   const dir = resolveSessionDir(agent, config, env);
@@ -190,6 +230,9 @@ export async function runImport(config, {
   if (!isDir) return { status: 'no_directory', exitCode: 1, dir, mapping_origin: mappingOrigin, ...(check ? { diagnosis: 'no_directory' } : {}) };
 
   const files = listSessionFiles(dir, mapping.file.glob, { sinceMs: new Date(sinceIso).getTime() });
+  // A session still running can grow between this read and the
+  // ledger's. Such a session is deferred, not allowed to fail the others.
+  const stamps = new Map(files.map((file) => [file, stamp(file)]));
   const read = readFiles(files, mapping, { projectSalt: config.projectSalt, sinceIso });
   const { counts, tally } = read;
   const probe = () => shapeProbe(files);
@@ -242,13 +285,21 @@ export async function runImport(config, {
   }
   const { rows: candidates, summaryDelta, sessionsWithoutUsage } = chooseRows(mapping, read.responses, read.summaries);
   const index = await ledgerIndex(config, agent, sinceIso);
-  const overlap = overlapCheck(mapping, candidates, index.liveRows);
+  afterRead?.();
+  const running = new Set(files.filter((file) => stamp(file) !== stamps.get(file)).map(sessionIdOf));
+  const stable = candidates.filter((row) => !running.has(row.session_id));
+  const overlap = overlapCheck(mapping, stable, index.liveRows.filter((row) => !running.has(row.session_id)));
+  const deferred = new Set(candidates.filter((row) => running.has(row.session_id)).map((row) => row.session_id));
 
   const skippedLive = new Set();
+  const skippedForeign = new Set();
   let duplicates = 0;
   const writable = [];
-  for (const row of candidates) {
-    if (index.liveSessions.has(row.session_id) || hasStateFile(config, row.session_id)) { skippedLive.add(row.session_id); continue; }
+  for (const row of stable) {
+    if (index.meteredSessions.has(row.session_id) || stateMeters(config, row.session_id)) { skippedLive.add(row.session_id); continue; }
+    // --only-ledger-sessions keeps a per-stage ledger to the sessions
+    // its own hooks saw; transcripts of other sessions in the directory stay out.
+    if (onlyLedgerSessions && !index.liveSessions.has(row.session_id)) { skippedForeign.add(row.session_id); continue; }
     if (index.importedKeys.has(`${row.session_id}|${row.response_id}`)) { duplicates += 1; continue; }
     writable.push(row);
   }
@@ -268,7 +319,9 @@ export async function runImport(config, {
     files_with_records: tally.files_with_records,
     sessions_imported: new Set(writable.map((row) => row.session_id)).size,
     sessions_skipped_live: skippedLive.size,
+    ...(onlyLedgerSessions ? { sessions_skipped_foreign: skippedForeign.size } : {}),
     sessions_without_usage: sessionsWithoutUsage,
+    ...(deferred.size ? { sessions_deferred: [...deferred].sort() } : {}),
     responses_written: writable.length,
     responses_skipped_duplicate: duplicates,
     unkeyed_responses: tally.unkeyed_responses,
@@ -304,6 +357,9 @@ export async function runImport(config, {
     },
     fingerprint: fingerprint(['import', agent, row.session_id, row.response_id, row.usage])
   }));
+  // An imported row is priced like a live one when a price file is configured (basis configured_estimate), so a headless
+  // session gets an estimated USD; with no price file or no price for the model the row stays tokens-only.
+  for (const event of events) applyPricing(event, config);
   // The record goes down before the first row and again after the last, so a
   // run that stops part-way is visible and removable (D12). Before the rows it
   // holds only what is planned: a run killed part-way never states a count it

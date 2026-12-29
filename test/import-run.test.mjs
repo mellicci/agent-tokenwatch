@@ -148,17 +148,52 @@ test('an unverified import writes nothing without --accept-unverified, and dry-r
   assert.equal(fs.existsSync(importsFile(config)), false, 'no run was recorded');
 });
 
-test('a session live capture recorded, or one with a state file, is skipped whole', async () => {
+test('a session live capture metered, or one with a metered state file, is skipped whole', async () => {
   const { sessions, config } = setup();
   twoSessions(sessions);
-  appendLive(config, [makeEvent({ agent: 'claude', source: 'hook', kind: 'lifecycle', session_id: 'sess-a', ts: '2026-09-10T08:59:00.000Z', event_name: 'SessionStart' })]);
+  appendLive(config, [liveSample('sess-a', 't1', '2026-09-10T08:59:00.000Z', { input_fresh: 1, output: 1 })]);
   const stateFile = sessionStateFile(config, 'sess-b');
   fs.mkdirSync(path.dirname(stateFile), { recursive: true });
-  fs.writeFileSync(stateFile, '{}');
+  fs.writeFileSync(stateFile, JSON.stringify({ version: 2, cumulativeCosts: { 'claude-code|sess-b': 1.5 } }));
   const result = await importHistory(config, { agent: 'claude', since: SINCE, acceptUnverified: true });
   assert.equal(result.record.sessions_skipped_live, 2);
   assert.equal(result.record.responses_written, 0);
   assert.equal(ledger(config).filter((row) => row.source === 'import').length, 0);
+});
+
+// hook-only sessions (headless `claude -p`) are imported, exactly once.
+test('a session with only hook rows and a hook-only state file is imported, and a second run adds nothing', async () => {
+  const { sessions, config } = setup();
+  twoSessions(sessions);
+  appendLive(config, [makeEvent({ agent: 'claude', source: 'hook', kind: 'lifecycle', session_id: 'sess-a', ts: '2026-09-10T08:59:00.000Z', event_name: 'SessionStart' })]);
+  const stateFile = sessionStateFile(config, 'sess-a');
+  fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+  fs.writeFileSync(stateFile, JSON.stringify({ version: 2, recent: { x: {} }, latest: { x: {} }, pending: {}, replyTotals: {} }));
+  const first = await importHistory(config, { agent: 'claude', since: SINCE, acceptUnverified: true, onlyLedgerSessions: true });
+  assert.equal(first.status, 'written');
+  assert.equal(first.record.sessions_imported, 1, 'only the hooked session; sess-b has no row in this ledger');
+  assert.equal(first.record.sessions_skipped_foreign, 1);
+  const rows = ledger(config).filter((row) => row.source === 'import');
+  assert.ok(rows.length > 0 && rows.every((row) => row.session_id === 'sess-a'));
+  const again = await importHistory(config, { agent: 'claude', since: SINCE, acceptUnverified: true, onlyLedgerSessions: true });
+  assert.equal(again.record.responses_written, 0);
+  assert.equal(ledger(config).filter((row) => row.source === 'import').length, rows.length, 'never double counted');
+});
+
+// imported rows are priced with the configured price file, labelled as an estimate.
+test('an imported row is priced from the configured price file; with no price for the model it stays tokens-only', async () => {
+  const { root, sessions, config } = setup();
+  const priceFile = path.join(root, 'prices.json');
+  fs.writeFileSync(priceFile, JSON.stringify({ version: 't1', models: [{ agent: 'claude-code', match: 'claude-opus-5-5', input_per_million: 4, output_per_million: 20, cache_read_per_million: 0.2, cache_write_per_million: 5 }] }));
+  config.pricingFile = priceFile;
+  writeSession(sessions, 'sess-p', [{ ts: '2026-09-10T09:00:00.000Z', usage: usage(1000000, 0, 0, 1000000) }]);
+  const result = await importHistory(config, { agent: 'claude', since: SINCE, acceptUnverified: true });
+  assert.equal(result.status, 'written');
+  const rows = ledger(config).filter((row) => row.source === 'import');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].cost.amount_usd, 24);
+  assert.equal(rows[0].cost.basis, 'configured_estimate');
+  assert.equal(rows[0].cost.price_version, 't1');
 });
 
 test('the overlap check finds the imported call behind each live turn by its input figures', async () => {
@@ -456,7 +491,7 @@ test('a Copilot session imports its last shutdown summary as one row, and is ver
 });
 
 test('undo removes exactly one mapping\'s or one run\'s rows, keeps every other line byte for byte, and backs the ledger up', async () => {
-  const { root, sessions, config } = setup();
+  const { sessions, config } = setup();
   const liveRow = JSON.stringify(makeEvent({ agent: 'claude', source: 'hook', kind: 'lifecycle', session_id: 'live-1', ts: '2026-09-09T00:00:00.000Z', event_name: 'SessionStart' }));
   const foreign = JSON.stringify({ ...JSON.parse(liveRow), source: 'import', import: { mapping_id: 'other-mapping-1', run_id: 'r0' } });
   fs.writeFileSync(config.dataFile, `${liveRow}\n{"not json\n${foreign}\n`);
@@ -1217,4 +1252,11 @@ test('an imported row carries only a reason the overlap check can give', () => {
     import: { mapping_id: 'claude-jsonl-1', mapping_version: '1.0', run_id: 'r-1', verification: 'unverified', reason } });
   for (const reason of IMPORT_REASONS) assert.equal(row(reason).import.reason, reason);
   for (const reason of ['mapping_invalid', 'data_directory_read_only']) assert.equal(row(reason).import.reason, undefined, `${reason} is a command's outcome, not a row's`);
+});
+
+// the home can be named by CC_TOKENWATCH_HOME, for runtimes that scrub variable names containing TOKEN.
+test('CC_TOKENWATCH_HOME names the home; TOKENWATCH_HOME wins when both are set', async () => {
+  const { tokenwatchHome } = await import('../src/config.mjs');
+  assert.equal(tokenwatchHome({ CC_TOKENWATCH_HOME: '/tmp/cc-a' }), '/tmp/cc-a');
+  assert.equal(tokenwatchHome({ CC_TOKENWATCH_HOME: '/tmp/cc-a', TOKENWATCH_HOME: '/tmp/tw-b' }), '/tmp/tw-b');
 });

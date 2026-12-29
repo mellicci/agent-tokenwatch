@@ -57,9 +57,16 @@ just the data file's, and both keep applying on every run even after
     "codex": { "sessionDir": "~/.codex/sessions" },
     "copilot": { "sessionDir": "~/.copilot/session-state" }
   },
+  "accounting": { "auto": false },
   "paths": {}
 }
 ```
+
+`accounting.auto` is `false` by default: the hooks only note labels, and session
+files are read only when `tokenwatch sweep` or `tokenwatch import --session` is
+typed. Set it to `true` to let the Claude Code session hooks import session files
+in the background after each session (see the README).
+`pricingFile` also replaces the bundled `prices.json` for `cost` and `tree`.
 
 `codex.otlpProtocol` is written into Codex's `[otel]` block and used for the
 wrapper's `OTEL_EXPORTER_OTLP_PROTOCOL`, so the two always agree. `"json"` is the

@@ -706,7 +706,7 @@ test('existing status lines are preserved under --no-compose, and hidden only wi
   assert.match(fs.readFileSync(p.codexConfig, 'utf8'), /existing-notifier/);
   uninstall(config, { scope: 'project', project: root });
 
-  record = install(config, options(root, { force: true }));
+  install(config, options(root, { force: true }));
   assert.notDeepEqual(JSON.parse(fs.readFileSync(p.claudeSettings, 'utf8')).statusLine, priorClaude);
   assert.notDeepEqual(JSON.parse(fs.readFileSync(p.copilotConfig, 'utf8')).statusLine, priorCopilot);
   assert.doesNotMatch(fs.readFileSync(p.codexConfig, 'utf8').split('\n')[0], /existing-notifier/);
@@ -1020,8 +1020,8 @@ test('a skill backup that is a symbolic link is neither written through nor rest
   const again = install(config, options(root, { agents: 'claude', force: true })).claudeSkills.find((row) => row.name === entry.name);
   assert.equal(again.backup, entry.backup);
   assert.equal(fs.readFileSync(victim, 'utf8'), 'victim\n', 'the link target is untouched');
-  assert.equal(fs.lstatSync(again.backup).isSymbolicLink(), false, 'the link was replaced by the backup itself');
   assert.equal(fs.readFileSync(again.backup, 'utf8'), `${SKILL_POISON}\n`);
+  assert.equal(fs.lstatSync(again.backup).isSymbolicLink(), false, 'the link was replaced by the backup itself');
 
   // A link planted after install, even to a file with the right text, is not read.
   const lookalike = path.join(root, 'lookalike.txt');
@@ -1551,8 +1551,8 @@ test('reinstall and uninstall reverse a Copilot install recorded by an older ver
   // Plain uninstall of the older record: the file goes, and our own older
   // "prior" file is not written back in its place.
   uninstall(config, userScope);
-  assert.equal(fs.existsSync(p.copilotHooks), false,
-    `uninstall restored ${fs.existsSync(p.copilotHooks) ? fs.readFileSync(p.copilotHooks, 'utf8') : ''}`);
+  const restored = (() => { try { return fs.readFileSync(p.copilotHooks, 'utf8'); } catch (error) { if (error.code === 'ENOENT') return null; throw error; } })();
+  assert.equal(restored, null, `uninstall restored ${restored}`);
   assert.deepEqual(JSON.parse(fs.readFileSync(p.copilotConfig, 'utf8')), settings);
 
   // Same older state, reinstalled over instead of removed.
@@ -1723,7 +1723,6 @@ test('a default project install passes over a lower line it cannot compose and i
   for (const [userLine, warns] of [['/opt/old-checkout/bin/tokenwatch.mjs status --ingest-stdin', false], ['x'.repeat(4097), 'it is longer than 4096 characters'], ['', 'it has no command']]) {
     const root = tempDir();
     const config = testConfig(path.join(root, 'state'));
-    const p = paths(root);
     fs.mkdirSync(path.join(root, 'home', '.claude'), { recursive: true });
     fs.writeFileSync(path.join(root, 'home', '.claude', 'settings.json'), JSON.stringify({ statusLine: { type: 'command', command: userLine } }));
     const record = install(config, options(root, { agents: 'claude' }));

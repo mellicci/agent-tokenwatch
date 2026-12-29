@@ -1,17 +1,18 @@
 {
   "name": "agent-tokenwatch",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Local, metadata-only token and cost telemetry for Claude Code, Codex CLI, and GitHub Copilot CLI.",
   "type": "module",
   "bin": {
-    "tokenwatch": "./bin/tokenwatch.mjs",
-    "tokenwatch-codex": "./bin/tokenwatch-codex.mjs"
+    "tokenwatch": "bin/tokenwatch.mjs",
+    "tokenwatch-codex": "bin/tokenwatch-codex.mjs"
   },
   "files": [
     "bin",
     "src",
     "skills",
     "docs",
+    "prices.json",
     "examples",
     "README.md",
     "INSTALL.md",
@@ -45,7 +46,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/mellicci/agent-tokenwatch.git"
+    "url": "git+https://github.com/mellicci/agent-tokenwatch.git"
   },
   "homepage": "https://github.com/mellicci/agent-tokenwatch#readme",
   "bugs": {

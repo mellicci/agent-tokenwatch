@@ -345,6 +345,7 @@ export function formatAuditMarkdown(report) {
     '# Tokenwatch cost audit', '',
     `Generated: ${report.generated_at}`,
     `Period: ${report.period.since ?? 'first event'} → ${report.period.until ?? 'latest event'}`, '',
+    'An interactive session is listed here under its main model: `tokenwatch cost` and `tokenwatch tree` split it by model and subagent.', '',
     '## Measured totals', '',
     `- ${a.turns} turns across ${a.session_count} identified sessions.${a.render_only_readings ? ` ${a.render_only_readings} status-line renders with no model call behind them are not counted as turns; their context readings are kept.` : ''}${a.undelimited_turns ? ` ${a.undelimited_turns} turns had no turn id or prompt hook to delimit them and are counted per model call.` : ''}`,
     `- Additive per-call tokens (${a.increment_turns} turns): ${compactNumber(a.tokens.input_total)} input total; ${compactNumber(a.tokens.input_fresh)} fresh; ${compactNumber(a.tokens.cache_read)} cache reads; ${compactNumber(a.tokens.cache_write)} cache writes; ${compactNumber(a.tokens.output)} output.`,

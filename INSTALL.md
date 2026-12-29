@@ -21,7 +21,7 @@ tokenwatch doctor
 ```
 
 `npm pack` builds the same tarball npm would publish and prints its name
-(`agent-tokenwatch-0.2.0.tgz` for this release); install exactly that file.
+(`agent-tokenwatch-0.2.1.tgz` for this release); install exactly that file.
 That puts a real copy in npm's global folder — what `npm install -g
 agent-tokenwatch` gives you — so the source folder can be moved or deleted
 afterwards without breaking anything. Each line is one command, nothing
@@ -188,8 +188,8 @@ cd agent-tokenwatch-*/agent-tokenwatch
 **Windows (PowerShell)**
 
 ```powershell
-Expand-Archive agent-tokenwatch-portable-0.2.0.zip -DestinationPath .
-Set-Location agent-tokenwatch-0.2.0\agent-tokenwatch
+Expand-Archive agent-tokenwatch-portable-0.2.1.zip -DestinationPath .
+Set-Location agent-tokenwatch-0.2.1\agent-tokenwatch
 ```
 
 ### Restore the git history (optional)
@@ -362,7 +362,7 @@ Windows):
 | Agent | Files written |
 |---|---|
 | Claude Code | lifecycle hooks and, if the slot is free, a status line in `~/.claude/settings.json`; skills in `~/.claude/skills/` |
-| Codex CLI | a `notify` relay and a managed `[otel]` block in `~/.codex/config.toml`; skills in `~/.agents/skills/` |
+| Codex CLI | a `notify` relay and a managed `[otel]` block in `~/.codex/config.toml`; at user scope a SessionStart hook in `~/.codex/hooks.json` (approve it once with `/hooks`); skills in `~/.agents/skills/` |
 | Copilot CLI | a dedicated `~/.copilot/hooks/tokenwatch.json`, a `statusLine.command` in `~/.copilot/settings.json` if free; skills in `~/.agents/skills/` |
 
 An upgrade that adds a bundled skill (intent 19 added `tw-import-history`) reaches an agent

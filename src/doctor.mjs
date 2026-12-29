@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { accountingChecks } from './accounting/doctor.mjs';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -1526,6 +1527,7 @@ export function runDoctor(config, configFile, { env = process.env, now = Date.no
   checks.push(...retentionCheck(config, now));
   checks.push(...importRunChecks(config));
   checks.push(...userMappingChecks(config));
+  checks.push(...accountingChecks(config));
   checks.push(...unkeyedCumulativeCheck(config));
   checks.push(...installLocationChecks(installs));
   checks.push(...sharedSkillsCheck(installs, homeDir));

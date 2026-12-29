@@ -1,14 +1,14 @@
 #!/usr/bin/env node
-// Renders the README's "Platform and agent support" table from
-// docs/support-matrix.json, the one place the evidence is recorded.
+// Renders the "Supported agents and platforms" table of docs/support-matrix.md
+// from docs/support-matrix.json, the one place the evidence is recorded.
 //
 //   node scripts/support-matrix.mjs           # print the rendered section
-//   node scripts/support-matrix.mjs --write   # replace it in README.md
+//   node scripts/support-matrix.mjs --write   # replace it in docs/support-matrix.md
 //
 // The table is generated rather than edited by hand because documentation
 // drift is a defect this project has actually shipped, more than once: a
 // support claim that outlives its evidence is the same failure as a documented
-// path the code stopped writing. test/docs.test.mjs fails when README.md and
+// path the code stopped writing. test/docs.test.mjs fails when docs/support-matrix.md and
 // the data file disagree, and when a cell claims a level without the date or
 // version that level needs.
 import fs from 'node:fs';
@@ -110,12 +110,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (!process.argv.includes('--write')) {
     process.stdout.write(`${rendered}\n`);
   } else {
-    const readme = path.join(root, 'README.md');
+    const readme = path.join(root, 'docs', 'support-matrix.md');
     const text = fs.readFileSync(readme, 'utf8');
-    if (supportMatrixSection(text) === undefined) throw new Error(`README.md has no ${SUPPORT_MATRIX_BEGIN} ... ${SUPPORT_MATRIX_END} block to replace`);
+    if (supportMatrixSection(text) === undefined) throw new Error(`docs/support-matrix.md has no ${SUPPORT_MATRIX_BEGIN} ... ${SUPPORT_MATRIX_END} block to replace`);
     const start = text.indexOf(SUPPORT_MATRIX_BEGIN);
     const end = text.indexOf(SUPPORT_MATRIX_END) + SUPPORT_MATRIX_END.length;
     fs.writeFileSync(readme, `${text.slice(0, start)}${rendered}${text.slice(end)}`);
-    process.stdout.write('README.md support matrix updated.\n');
+    process.stdout.write('docs/support-matrix.md updated.\n');
   }
 }

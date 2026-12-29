@@ -1,11 +1,13 @@
+import { hookCommand, launcherPath, launcherText } from './accounting/codex-hook.mjs';
 import fs from 'node:fs';
+import { withInstallLock } from './install-lock.mjs';
 import crypto from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AGENTS, CLAUDE_HOOK_EVENTS, COMPOSE_SHELLS, COPILOT_HOOK_EVENTS, INSTALL_VERSION, MANAGED_TAG, MAX_COMPOSE_COMMAND_CHARS, MAX_COMPOSE_COMMANDS, MAX_JSON_EDIT_BYTES, MAX_JSON_EDIT_DEPTH } from './constants.mjs';
-import { atomicWriteJson, ensureDir, fileExists, identityPath, readJson, readJsonc, removeEmptyParents, resolvePath, writeTextAtomic } from './fs-util.mjs';
+import { atomicWriteJson, ensureDir, fileExists, identityPath, readJson, readJsonc, readRegularFile, removeEmptyParents, resolvePath, writeTextAtomic } from './fs-util.mjs';
 import { claudeSettingsChain, classifyStatusLineCommand, isTokenwatchStatusLine, statusLineAt, statusLineShadowMessage, winningClaudeStatusLine } from './claude-settings.mjs';
 import { claudeShell, findOnPath } from './spawn.mjs';
 import { applyInverse, editToValue, inverseEdits, parseJsonDocument } from './json-edit.mjs';
@@ -224,7 +226,9 @@ const SETTINGS_REFUSALS = {
   'too-large': `is larger than ${MAX_JSON_EDIT_BYTES / (1024 * 1024)} MiB`,
   'not-object': 'does not hold a JSON object at its top level',
   'edit-invariant': 'could not be edited without changing other content',
-  comments: 'contains comments, and Claude Code ignores a settings file that does'
+  comments: 'contains comments, and Claude Code ignores a settings file that does',
+  'dangling-link': 'is a symbolic link to a file that does not exist',
+  'hooks-shape': 'has a "hooks" entry that is not in the shape Claude Code reads'
 };
 
 // Claude Code reads its settings as strict JSON: a file with a comment is
@@ -251,21 +255,35 @@ const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
 
 // The file as it stands: its text, whether it existed, its mode, and its value
 // or the reason it cannot be edited. An empty or whitespace-only file holds {}.
+const isLink = (file) => { try { return fs.lstatSync(file).isSymbolicLink(); } catch { return false; } };
+
+// Whether Claude's hooks are what can be edited: lists of objects under event
+// names, each holding a list of objects.
+function hooksShaped(hooks) {
+  if (hooks === undefined) return true;
+  const object = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+  return object(hooks) && CLAUDE_HOOK_EVENTS.every((eventName) => hooks[eventName] === undefined
+    || (Array.isArray(hooks[eventName]) && hooks[eventName].every((entry) => object(entry)
+      && (entry.hooks === undefined || (Array.isArray(entry.hooks) && entry.hooks.every(object))))));
+}
+
 function openSettings(file) {
   let text = '';
   let existed = false;
   let mode = null;
   try {
-    const stat = fs.statSync(file);
+    // Refused on its size before it is read, through the same handle.
+    const read = readRegularFile(file, { maxBytes: MAX_JSON_EDIT_BYTES });
     existed = true;
-    mode = stat.mode & 0o777;
-    // Refused on its size before it is read. A file that grows between the
-    // stat and the read is still refused, by parseJsonDocument's own check.
-    if (stat.size > MAX_JSON_EDIT_BYTES) return { text: '', existed, mode, refused: 'too-large' };
-    text = fs.readFileSync(file, 'utf8');
+    mode = read.stat.mode & 0o777;
+    text = read.text;
   } catch (error) {
+    if (error?.code === 'EFBIG') return { text: '', existed: true, mode: error.stat.mode & 0o777, refused: 'too-large' };
     if (error?.code !== 'ENOENT') throw error;
   }
+  // Writing here would replace the link with a file, and uninstall would then
+  // delete it: the link is the user's, so it is left alone.
+  if (!existed && isLink(file)) return { text: '', existed, mode, refused: 'dangling-link' };
   if (!text.trim()) return { text, existed, mode, value: {} };
   const doc = parseJsonDocument(text);
   if (doc.error) return { text, existed, mode, refused: doc.error };
@@ -397,10 +415,14 @@ function addClaudeHook(settings, eventName, command) {
 function removeClaudeHook(settings, eventName, command, created = new Set()) {
   const entries = settings.hooks?.[eventName];
   if (!Array.isArray(entries)) return;
-  settings.hooks[eventName] = entries.map((entry) => ({
-    ...entry,
-    hooks: Array.isArray(entry.hooks) ? entry.hooks.filter((hook) => !(hook.type === 'command' && hook.command === command)) : entry.hooks
-  })).filter((entry) => !Array.isArray(entry.hooks) || entry.hooks.length > 0);
+  let removed = false;
+  settings.hooks[eventName] = entries.flatMap((entry) => {
+    const kept = Array.isArray(entry.hooks) ? entry.hooks.filter((hook) => !(hook.type === 'command' && hook.command === command)) : undefined;
+    if (!kept || kept.length === entry.hooks.length) return [entry];
+    removed = true;
+    return kept.length ? [{ ...entry, hooks: kept }] : [];
+  });
+  if (!removed) return;
   if (!settings.hooks[eventName].length && created.has(`hooks.${eventName}`)) delete settings.hooks[eventName];
   if (settings.hooks && !Object.keys(settings.hooks).length && created.has('hooks')) delete settings.hooks;
 }
@@ -529,13 +551,59 @@ function carriedComposeEntries(agentRecord) {
 // Whether `install --repair` has anything to do for one agent (D11): its slot
 // no longer holds Tokenwatch's command, it never installed a status line, a
 // carried entry moved, or a line elsewhere in Claude's chain is new.
-function repairNeeded(previous, agent, carried, paths, { scope, project, homeDir }) {
+// Whether Claude's settings lack a hook this version writes: an older install,
+// a moved copy, or an entry removed by hand.
+function hooksOutdated(settings, commands) {
+  return CLAUDE_HOOK_EVENTS.some((eventName) => !(settings?.hooks?.[eventName] ?? [])
+    .some((entry) => (entry?.hooks ?? []).some((hook) => hook?.command === commands.hooks[eventName])));
+}
+
+// Tokenwatch's own Claude hook entries that are not the ones written now, left
+// by another copy: a repair removes them, or every event would be stored twice.
+// Only a command that is nothing but `node <path>/tokenwatch.mjs hook claude
+// <event>`: a line that merely mentions it is the user's.
+const WORD = String.raw`(?:'[^']*'|"[^"$\x60]*"|\\'|[^\s'"$\x60;&|<>()=#\\])+`;
+const OWN_CLAUDE_HOOK = new RegExp(String.raw`^(${WORD}) +(${WORD}) +['"]?hook['"]? +['"]?claude['"]? +['"]?([A-Za-z]+)['"]?$`);
+
+function ownClaudeHook(command, eventName) {
+  const found = typeof command === 'string' && !/[\r\n]/.test(command) ? OWN_CLAUDE_HOOK.exec(command) : null;
+  if (!found || found[3] !== eventName) return false;
+  const bare = (word) => word.replace(/['"]/g, '');
+  return /(^|[\\/])node(\.exe)?$/i.test(bare(found[1])) && /(^|[\\/])tokenwatch\.mjs$/i.test(bare(found[2]));
+}
+
+const claudeHookCommands = (settings, eventName) => (settings.hooks?.[eventName] ?? []).flatMap((entry) => entry?.hooks ?? [])
+  .map((hook) => hook?.command).filter((command) => typeof command === 'string');
+
+// The entries shaped like ours that a file already held before the first
+// install: nothing Tokenwatch does later may remove them.
+const priorClaudeHooks = (settings) => CLAUDE_HOOK_EVENTS.flatMap((eventName) => claudeHookCommands(settings, eventName)
+  .filter((command) => ownClaudeHook(command, eventName)));
+
+// A repair takes out another copy's hooks, and says which, so uninstall can
+// name them exactly.
+function removeOtherClaudeHooks(settings, commands, keep) {
+  const removed = [];
+  for (const eventName of CLAUDE_HOOK_EVENTS) {
+    const stale = claudeHookCommands(settings, eventName)
+      .filter((command) => command !== commands.hooks[eventName] && !keep.includes(command) && ownClaudeHook(command, eventName));
+    for (const command of stale) {
+      removeClaudeHook(settings, eventName, command);
+      removed.push({ eventName, command });
+    }
+  }
+  return removed;
+}
+
+function repairNeeded(previous, agent, carried, paths, { scope, project, homeDir, commands }) {
   const record = previous?.[agent];
   if (!record?.statusInstalled || carried.changed) return true;
   const file = agent === 'claude' ? record.settingsPath ?? paths.claudeSettings : record.configPath ?? paths.copilotConfig;
   let slot;
   try {
-    slot = readJsonc(file)?.statusLine;
+    const settings = readJsonc(file);
+    slot = settings?.statusLine;
+    if (agent === 'claude' && commands && hooksOutdated(settings, commands)) return true;
   } catch {
     return true;
   }
@@ -570,16 +638,24 @@ function notComposedAtRepair(candidate) {
   return `the statusLine in ${candidate.sourceFile} was not composed (${candidate.because === 'tokenwatch' ? 'it runs Tokenwatch' : candidate.because}); the lines composed before are kept.`;
 }
 
-function installClaude(paths, userScope = false, { mode = 'off', explicitCompose = false, carry = null, key, chainFrom, env = process.env, rendered, where } = {}) {
+function installClaude(paths, userScope = false, { mode = 'off', explicitCompose = false, carry = null, key, chainFrom, env = process.env, rendered, where, repair = false, earlier } = {}) {
   const file = paths.claudeSettings;
   const commands = rendered?.plain ?? claudeCommands();
   const blank = () => ({ settingsPath: file, hooks: [], statusInstalled: false, priorStatusLine: undefined,
     commandShell: commands.commandShell, node: process.execPath });
   const opened = openSettings(file);
   if (opened.doc?.comments) opened.refused = 'comments';
+  if (!opened.refused && !hooksShaped(opened.value.hooks)) opened.refused = 'hooks-shape';
   if (opened.refused) return { ...blank(), refused: opened.refused, warning: settingsRefusal(file, opened.refused, 'claude', where) };
   const settings = structuredClone(opened.value);
   const record = blank();
+  // Carried from record to record; only a first install reads them off the file.
+  // A record from before they were kept cannot say which were the user's, so a
+  // repair then removes only what the record itself names (the teardown).
+  record.priorHooks = earlier ? earlier.priorHooks : priorClaudeHooks(settings);
+  record.removedHooks = repair && record.priorHooks ? removeOtherClaudeHooks(settings, commands, record.priorHooks) : [];
+  const unproven = repair && !record.priorHooks ? CLAUDE_HOOK_EVENTS.filter((eventName) => claudeHookCommands(settings, eventName)
+    .some((command) => command !== commands.hooks[eventName] && ownClaudeHook(command, eventName))) : [];
   for (const eventName of CLAUDE_HOOK_EVENTS) {
     const command = commands.hooks[eventName];
     if (addClaudeHook(settings, eventName, command)) record.hooks.push({ eventName, command });
@@ -623,6 +699,9 @@ function installClaude(paths, userScope = false, { mode = 'off', explicitCompose
   } else {
     record.warning = 'Claude statusLine already exists; hooks and skill were installed, but the status line was left unchanged. Use --compose to run it beside Tokenwatch\'s, or --force to replace it; uninstall restores it either way.';
   }
+  if (unproven.length) {
+    record.warning = `${record.warning ? `${record.warning} ` : ''}Hooks under ${unproven.join(', ')} run another copy of Tokenwatch and were left in ${file}: the earlier install's record does not show whose they are. Remove them by hand if they are not yours.`;
+  }
   const edited = writeSettings(file, opened, settings, { followSymlink: userScope });
   if (edited.refused) return { ...blank(), refused: edited.refused, warning: settingsRefusal(file, edited.refused, 'claude', where) };
   record.file = fileRecord(opened, edited, settings, { replacedStatusLine: record.priorStatusLine !== undefined });
@@ -652,11 +731,26 @@ function warnIfStatusLineShadowed(claudeRecord, scope, project, paths) {
 // Writes through a user-scope symlink, as install does, so a dotfiles link
 // stays a link (risk R-03). Returns `{ refused, warning }` when the file cannot
 // be edited; the caller keeps the record so a later retry still works.
+// A file put back as it was can bring back an entry a repair removed:
+// uninstalling takes out exactly those.
+function removeRestoredClaudeHooks(file, record, userScope) {
+  if (!record.removedHooks?.length || !fileExists(file)) return;
+  const opened = openSettings(file);
+  if (opened.refused || opened.doc?.comments || !hooksShaped(opened.value.hooks)) return;
+  const settings = structuredClone(opened.value);
+  for (const hook of record.removedHooks) removeClaudeHook(settings, hook.eventName, hook.command);
+  if (JSON.stringify(settings) !== JSON.stringify(opened.value)) writeSettings(file, opened, settings, { followSymlink: userScope });
+}
+
 function uninstallClaude(record, userScope = false, where) {
   if (!record?.settingsPath || !fileExists(record.settingsPath)) return {};
   if (wroteNothing(record)) return {};
   const opened = openSettings(record.settingsPath);
-  if (restoreExactly(record.settingsPath, record, opened, userScope)) return {};
+  if (restoreExactly(record.settingsPath, record, opened, userScope)) {
+    removeRestoredClaudeHooks(record.settingsPath, record, userScope);
+    return {};
+  }
+  if (!opened.refused && !hooksShaped(opened.value.hooks)) opened.refused = 'hooks-shape';
   if (opened.refused) return { refused: opened.refused, warning: settingsRefusal(record.settingsPath, opened.refused, 'claude', where) };
   const settings = structuredClone(opened.value);
   const created = new Set(record.file?.createdPaths ?? []);
@@ -1089,6 +1183,38 @@ function removeManagedOtel(text) {
   return `${head}${text.slice(match.index + match[0].length)}`;
 }
 
+// The SessionStart hook in the user's hooks.json, beside whatever is there. A
+// hook already there with this text is left where it is: Codex's approval is of
+// that text in that place.
+function installCodexHook(file, config, previous, platform = process.platform) {
+  const launcher = launcherPath(config, platform);
+  const command = hookCommand(launcher, platform);
+  const opened = openSettings(file);
+  const refused = opened.refused ?? (opened.doc?.comments ? 'comments' : !hooksShaped(opened.value.hooks) ? 'hooks-shape' : undefined);
+  if (refused) return { refused, warning: `${file} could not be read as hooks, so the Codex hook was not added and Codex sessions are not tied to labels. Fix the file, then reinstall.` };
+  ensureDir(path.dirname(launcher));
+  writeTextAtomic(launcher, launcherText({ node: process.execPath, cli: CLI_PATH, platform }), 0o700);
+  const settings = structuredClone(opened.value);
+  const record = { path: file, command, launcher, file: previous?.command === command && previous.path === file ? previous.file : undefined };
+  if (!addClaudeHook(settings, 'SessionStart', command)) return record;
+  ensureDir(path.dirname(file));
+  const edited = writeSettings(file, opened, settings);
+  if (edited.refused) return { refused: edited.refused, warning: `${file} could not be edited, so the Codex hook was not added.` };
+  return { ...record, file: fileRecord(opened, edited, settings) };
+}
+
+function uninstallCodexHook(hook, userScope) {
+  if (!hook?.path) return {};
+  if (fileExists(hook.launcher)) fs.unlinkSync(hook.launcher);
+  if (!fileExists(hook.path)) return {};
+  const opened = openSettings(hook.path);
+  if (restoreExactly(hook.path, hook, opened, userScope)) return {};
+  if (opened.refused || !hooksShaped(opened.value.hooks)) return { warning: `${hook.path} could not be edited: remove the hook that runs ${hook.launcher} by hand.` };
+  const settings = structuredClone(opened.value);
+  removeClaudeHook(settings, 'SessionStart', hook.command, new Set(hook.file?.createdPaths ?? []));
+  return removeByKey(hook.path, opened, settings, hook, 'codex', userScope);
+}
+
 function installCodex(paths, config, force, installIdentifier, userScope = false) {
   const file = paths.codexConfig;
   const original = fileExists(file) ? fs.readFileSync(file, 'utf8') : '';
@@ -1142,8 +1268,9 @@ function installCodex(paths, config, force, installIdentifier, userScope = false
 // dotfiles repository stays a link and is written through, while a project-scope
 // link, which may have come with a checkout, is replaced and never followed.
 // Returns `{ warning }` when the notifier `--force` displaced was not restored.
-function uninstallCodex(record, userScope = false) {
-  if (!record?.configPath || !fileExists(record.configPath)) return {};
+function uninstallCodex(record, userScope = false, { keepHook = false } = {}) {
+  const hook = keepHook ? {} : uninstallCodexHook(record?.hook, userScope);
+  if (!record?.configPath || !fileExists(record.configPath)) return hook;
   const original = fs.readFileSync(record.configPath, 'utf8');
   let text = original;
   let warning;
@@ -1171,7 +1298,8 @@ function uninstallCodex(record, userScope = false) {
   }
   if (record.otelInstalled) text = removeManagedOtel(text);
   if (text !== original) writeTextAtomic(record.configPath, text, 0o600, { followSymlink: userScope });
-  return warning ? { warning, notifyChanged: true } : {};
+  if (warning) return { warning, notifyChanged: true };
+  return hook.warning ? { warning: hook.warning } : {};
 }
 
 function skillSource(name) {
@@ -1288,10 +1416,14 @@ function skillRecords(record, key, legacyKey) {
 // hashes to what was recorded. Anything else is a reason, never a guess.
 function readSkillBackup(record, backupDir) {
   if (!record.backup || path.dirname(path.resolve(record.backup)) !== path.resolve(backupDir)) return { reason: 'is not where Tokenwatch keeps skill backups' };
-  let stat;
-  try { stat = fs.lstatSync(record.backup); } catch { return { reason: 'is missing' }; }
-  if (!stat.isFile()) return { reason: 'is not a regular file' };
-  const text = fs.readFileSync(record.backup, 'utf8');
+  let text;
+  try {
+    ({ text } = readRegularFile(record.backup, { noLinks: true }));
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { reason: 'is missing' };
+    if (['EISDIR', 'EINVAL', 'ELOOP'].includes(error?.code)) return { reason: 'is not a regular file' };
+    throw error;
+  }
   if (skillDigest(text) !== record.priorSha256) return { reason: 'no longer matches the text it replaced' };
   return { text };
 }
@@ -1341,7 +1473,9 @@ function uninstallSkills(records, backupDir) {
   return warnings;
 }
 
-export function install(config, options = {}) {
+export const install = (config, options = {}) => withInstallLock(config, () => installLocked(config, options));
+
+function installLocked(config, options) {
   const scope = options.scope === 'project' ? 'project' : 'user';
   const project = resolvePath(options.project || process.cwd());
   const state = loadInstallState(config);
@@ -1400,7 +1534,9 @@ export function install(config, options = {}) {
   if (previous && !reinstall) throw new Error(`Tokenwatch is already installed for ${key}. Run uninstall first or pass --force.`);
   // Taken before the teardown, which forgets them (D10).
   const carried = repair ? Object.fromEntries(agents.map((agent) => [agent, carriedComposeEntries(previous[agent])])) : {};
-  if (repair && agents.every((agent) => !repairNeeded(previous, agent, carried[agent], paths, { scope, project, homeDir: options.homeDir }))) {
+  const wanted = repair && agents.includes('claude')
+    ? claudeCommands({ platform: options.platform ?? process.platform, ...(options.cliPath ? { cli: options.cliPath } : {}) }) : undefined;
+  if (repair && agents.every((agent) => !repairNeeded(previous, agent, carried[agent], paths, { scope, project, homeDir: options.homeDir, commands: wanted }))) {
     // Nothing moved: nothing is written, so a healthy install's settings files
     // and record stay byte for byte as they were (D11).
     return { repaired: false, reason: 'nothing to repair', key };
@@ -1442,7 +1578,7 @@ export function install(config, options = {}) {
       // records it as the notifier uninstall restores, so the one install
       // displaced first is no longer recorded. Said, never silently dropped;
       // neither notifier is quoted.
-      const outcome = uninstallCodex(previous.codex, scope === 'user');
+      const outcome = uninstallCodex(previous.codex, scope === 'user', { keepHook: true });
       if (outcome.notifyChanged) {
         teardownWarnings.push(`${previous.codex.configPath}: notify was changed since install, so the notifier Tokenwatch replaced then was not restored and is no longer recorded. The notify setting found now is what uninstall restores.`);
       }
@@ -1495,7 +1631,9 @@ export function install(config, options = {}) {
         chainFrom: scope === 'project' ? claudeSettingsChain({ projectDir: project, localFile: paths.claudeSettings, homeDir: options.homeDir }) : undefined,
         env,
         rendered,
-        where
+        where,
+        repair,
+        earlier: previous?.claude && !previous.claude.refused ? previous.claude : undefined
       });
       // A refused Claude has no hooks and no status line, so it gets no skills
       // either: they would send the user to data that is not being collected.
@@ -1512,7 +1650,15 @@ export function install(config, options = {}) {
     if (reinstalling('copilot')) {
       record.copilot = installCopilot(paths, Boolean(options.force), userScope, { mode: composeMode, explicitCompose, carry: carried.copilot?.entries ?? null, key, where });
     }
-    if (agents.includes('codex')) record.codex = installCodex(paths, config, Boolean(options.force), key, userScope);
+    if (agents.includes('codex')) {
+      record.codex = installCodex(paths, config, Boolean(options.force), key, userScope);
+      // A project's hooks.json is often committed, and this one names this machine.
+      if (userScope && config.accounting) {
+        const file = resolvePath(options.codexHooks || path.join(path.dirname(paths.codexConfig), 'hooks.json'));
+        record.codex.hook = installCodexHook(file, config, previous?.codex?.hook, options.platform);
+        if (record.codex.hook.warning) record.codex.warning = [record.codex.warning, record.codex.hook.warning].filter(Boolean).join(' ');
+      }
+    }
     // The shared skills, once, when this run touched an agent that reads them
     // and one that is instrumented still does: Codex, or a Copilot whose
     // settings file was not refused. A retained Codex keeps its skills even
@@ -1567,7 +1713,9 @@ export function install(config, options = {}) {
   return location.status === 'ok' ? result : { ...result, installLocation: location };
 }
 
-export function uninstall(config, options = {}) {
+export const uninstall = (config, options = {}) => withInstallLock(config, () => uninstallLocked(config, options));
+
+function uninstallLocked(config, options) {
   const scope = options.scope === 'project' ? 'project' : 'user';
   const project = resolvePath(options.project || process.cwd());
   const state = loadInstallState(config);

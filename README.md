@@ -136,8 +136,10 @@ other tasks are in [Operational recipes](docs/recipes.md), optional prices in
   innocent. Project paths are stored only as a salted hash.
 - **Local only.** Nothing opens an outbound connection. The one listener is the
   loopback receiver Codex's telemetry needs, on `127.0.0.1`.
-- **No guessed prices.** Costs come from the provider, or from a price file you
-  supply, and are labelled which. Tokenwatch ships no prices of its own.
+- **No guessed prices.** The ledger's costs come from the provider or from a
+  price file you supply. `cost` and `tree` use the dated list prices in
+  `prices.json` (or your price file), labelled as list price; a model without a
+  price is named, never guessed.
 - **Never in the agent's way.** Hooks fail open, and Tokenwatch registers no hook
   whose failure could block a tool call.
 - **Zero runtime dependencies.** Node.js built-ins only.
@@ -145,17 +147,53 @@ other tasks are in [Operational recipes](docs/recipes.md), optional prices in
   comments, and a file you have not touched since comes back byte for byte on
   uninstall.
 
-The single exception to "no content is read" is the history import above, and it
-reads only what you ask it to. The details are in the
+The exception to "no content is read" is the reading of session files, and it
+happens only when you ask: the history import above, full accounting below, or
+the background imports you can turn on with `accounting.auto: true`. Only numbers
+and ids are kept. The details are in the
 [privacy and threat model](docs/privacy-threat-model.md).
+
+## Full accounting
+
+What each session, sub-agent and labelled run cost, read from the agents'
+session files when you run these commands:
+
+```sh
+tokenwatch sweep                                   # read every new or grown session file (--since 45d)
+tokenwatch import --session <id or file>           # one session, subagents included
+tokenwatch run --label intent=14 --label lane=a -- <command>
+tokenwatch cost --session <id>                     # or --label k=v (repeat = and), or --since T --until T
+tokenwatch tree --session <id>                     # main agent, subagents, sessions started from it
+```
+
+Add `--json` for `schema: "tokenwatch-cost/1"`; fields are only added. The
+figures are the session files' tokens at list price, each answer counted once
+across resumed sessions; what is not measured reads `unknown`, never zero, and
+the status line's own cost is shown beside it, not added. A label key is a
+lower-case identifier such as `run`, `step`, `lane` or `project` (at most 16
+labels, values are short words); a key ending in `_run` also covers the runs
+started inside it. `run` sets `TOKENWATCH_LABELS` and
+`TOKENWATCH_PARENT_SESSION`, and the same as `CC_TW_*` for runtimes that drop
+names containing `TOKEN`.
+
+Labels hold for the time between a session's start and end hooks: a session
+resumed under other labels is split, one row per set, and nothing moves.
+`how` says how each row is linked; only `label` is an exact label. The status
+line's figure is cut to the same window and says how many sessions it covers.
+Lines that could not be read make `complete` false.
+
+Session files are read only when you run one of these commands. To have it
+happen by itself, set `accounting.auto: true` in the config (off by default):
+then a session's end imports it, and a session's start sweeps the others at most
+once an hour. At most two session-end imports run at once; the sweep takes the
+rest. `tokenwatch doctor` shows the last sweep, the last error, what is not
+imported and the store's size. An older install: `tokenwatch install ... --repair`.
 
 ## Supported agents and platforms
 
-Each cell says what was actually seen working, not what should work. **Hands-on
-verified** means someone ran that agent with Tokenwatch and saw it record;
-**Tested in CI** means Tokenwatch's own test suite passes there; **Provisional**
-means smoke-tested at most; **Failed hands-on** means a real run broke, fixes
-have landed since, and nobody has re-run it yet.
+Claude Code, Codex CLI and GitHub Copilot CLI on Linux, macOS, Windows and WSL.
+What was actually seen working, per agent and platform, is in
+[`docs/support-matrix.md`](docs/support-matrix.md).
 
 ## Where your data lives
 

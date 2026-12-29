@@ -1,5 +1,34 @@
 # Known limitations
 
+- Full accounting (`cost`, `tree`, `sweep`) covers Claude Code and Codex CLI,
+  not Copilot CLI. Money is list price from the dated `prices.json`, not a
+  bill; a model or speed without a price is named and left out of the sum.
+  For `gpt-6.1-sol` and `gpt-6.2-sol` no rate above 272,000 input tokens is
+  recorded: such answers are priced too low and marked. Fast mode, US-only
+  surcharges and server-side tool fees are not counted.
+- `analyze` keeps the status line's cost and model for interactive sessions;
+  the split by subagent model is in `cost` and `tree`. On a ledger of 100,000
+  rows `analyze` takes several seconds.
+- A Codex session is tied to labels by the SessionStart hook `install` adds at
+  user scope. Codex runs it only once approved with `/hooks` (per `CODEX_HOME`
+  and per hook text) and says nothing when it is not. Without the hook's note a
+  session is linked only by time (`time-window`, `noted: false`).
+- The hook is not tied: a session started by a process that does not pass the
+  run's labels on; a custom default store under a runtime that passes Codex no
+  variable with TOKEN in its name (the note goes to `~/.tokenwatch`). A session
+  resumed under another run while the hook no longer runs keeps the earlier
+  run's labels. Interactive Codex, its subagents, Windows and macOS were not
+  tried with the hook.
+- `install` writes Codex files under `~/.codex`; for another `CODEX_HOME` pass
+  `--codex-config <that home>/config.toml`.
+- The status line's own cost is shown per session and never split by time
+  window or subagent.
+- An answer a session file no longer holds is kept from the earlier import; if
+  the file was removed before any import, it is gone.
+- `cost` reads every record and the whole ledger each time; with a large
+  history it takes seconds, not milliseconds.
+- `doctor` counts sessions not yet imported from what the hooks saw and the
+  last sweep; it opens no session folder.
 - Not live-tested for this release: Codex CLI on any operating system, and
   any agent on macOS, where only Tokenwatch's own test suite runs (in CI).
   Claude Code and GitHub Copilot CLI were run hands-on on Linux and Windows;
@@ -328,3 +357,59 @@
   failure. None of this has been run on Windows yet.
 - Structural byte counts show volume, not semantic usefulness or task
   difficulty. Model-routing and subagent recommendations remain hypotheses.
+
+## Full accounting
+
+- An answer that a session metered live also holds is not counted again for
+  any copy of it, even one written before the metering began.
+- A session no hook saw is linked to a `run` by time only (`how: time-window`):
+  a person's own session started during a run lands there too. Take `how: label`
+  where that matters.
+- Sessions with a shared beginning: the one the others were forked from owns it
+  (the transcript says so), else the one whose file was created first. Where
+  neither is known (no fork mark, and a file system without creation times) the
+  shorter one is taken, which can change as they grow; both rows say
+  `shared_answers` and are not `complete`. Restored or copied home folders date
+  their files by the copy, and that order is then believed: which session a
+  shared answer is shown under can differ there, the total cannot.
+- A figure is `complete: false` while a session it covers has grown since its
+  import, the running one included. `as_of_reading: true` says that is the only
+  reason: written in the last 15 minutes, its files only grew, and every
+  session asked about has been imported once. One being written with no record
+  is `session_running_not_imported`: nothing of it is counted, run `sweep`.
+  A half-written last line of such a file is not counted as broken until the
+  file has been quiet for 15 minutes.
+- "Only grew" is judged by size and by two pieces of 4 KiB (the beginning and
+  what was last before the growth): a change between them in a file that also
+  grew is taken for growth. A record written by an earlier copy has no such
+  mark, so its grown session counts as changed until imported again.
+- A transcript folder that cannot be listed is named
+  (`unreadable_session_folder`), and the rows of the sessions it may hide are
+  not complete. A question about named sessions takes only folders that can be
+  theirs: a child session never imported and never seen by a hook, inside
+  another unlistable project, is not noticed there. `analyze` and `export` say so only once something
+  has been imported.
+- A broken note file makes only its own session incomplete. A broken run file
+  is listed (`unreadable_run_file`): the time-window links it gave are lost, so
+  a figure by label may miss a session no hook saw.
+- `cost --session` and `cost --label` read only the sessions asked for, found
+  by marker files under `accounting/index/`; a lost marker is made again. An answer two sessions share is
+  seen as shared when one is marked as forked or resumed from the other, or
+  both begin with the same answer; with neither, each question counts it for
+  both, and the store-wide figure once. History that is only imported ledger
+  rows makes such a question read the whole store.
+- Damage in records and notes such a question does not read is not named by it.
+- While a record or note cannot be read, every session or label question reads
+  the whole store. A file that stops being readable after it was marked is
+  named only by the questions that read it.
+- A scoped `sweep` judges a session's folder by the first working folder its
+  file records. `--budget` covers the wait, the listing and the imports; a
+  session cut by it is not imported. The process's own start and the writing of
+  one record can run slightly past it.
+- `run`: an interrupt sent to the `run` process alone (a supervisor, not a
+  terminal) does not reach the command; send TERM, or signal the process group.
+  A command that dies of SIGPIPE shows as exit 141.
+- A bulk `import claude` run while a metered session has no record yet writes
+  that session's copied answers into the copying session's rows, until a sweep.
+- `run` writes its note before it starts the command: on a file system that
+  hangs, the command does not start.

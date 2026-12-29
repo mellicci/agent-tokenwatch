@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import v8 from 'node:v8';
+import { StringDecoder } from 'node:string_decoder';
 import path from 'node:path';
 import readline from 'node:readline';
 import crypto from 'node:crypto';
@@ -372,7 +374,8 @@ function addUnits(before, moved) {
   return total;
 }
 
-function applyPricing(event, config) {
+// Exported so `tokenwatch import` can price its rows with the configured price file (labelled configured_estimate).
+export function applyPricing(event, config) {
   if (event.cost?.amount_usd !== undefined || event.cost?.delta_usd !== undefined) return;
   if (!config.pricingFile) return;
   const pricing = loadPricing(config.pricingFile);
@@ -804,9 +807,41 @@ export async function* readEvents(config, filter = {}) {
 // holding the lock had already appended it and not yet rewritten the state, and
 // counting it from both would count it twice. A flushed turn is the pending
 // event itself (`flushableEvent`), so its `event_id` identifies it exactly.
-export async function collectEvents(config, filter = {}, { pending = [] } = {}) {
+// The same rows as `readEvents`, read in blocks without a promise per line: a
+// report over 100,000 rows spent most of its time there, and in collecting the
+// garbage of it.
+function readAll(config, filter) {
   const events = [];
-  for await (const event of readEvents(config, filter)) events.push(event);
+  if (!fs.existsSync(config.dataFile)) return events;
+  v8.setFlagsFromString('--semi-space-growth-factor=4');
+  const matches = eventFilter(filter);
+  const fd = fs.openSync(config.dataFile, 'r');
+  const chunk = Buffer.alloc(1 << 20);
+  const decoder = new StringDecoder('utf8');
+  const take = (line) => {
+    if (!line.trim()) return;
+    let event;
+    try { event = JSON.parse(line); } catch { return; }
+    if (matches(event)) events.push(event);
+  };
+  let rest = '';
+  try {
+    for (let read; (read = fs.readSync(fd, chunk, 0, chunk.length, null));) {
+      const lines = (rest + decoder.write(chunk.subarray(0, read))).split('\n');
+      rest = lines.pop();
+      for (const line of lines) take(line);
+    }
+    take(rest + decoder.end());
+  } finally {
+    fs.closeSync(fd);
+  }
+  return events;
+}
+
+// `refine` sees every row, whatever the filter, before the filter is applied:
+// whether a session was metered does not depend on the period asked about.
+export async function collectEvents(config, filter = {}, { pending = [], refine } = {}) {
+  const events = refine ? refine(readAll(config, {})).filter(eventFilter(filter)) : readAll(config, filter);
   const matches = eventFilter(filter);
   const recorded = pending.length ? new Set(events.map((event) => event.event_id)) : undefined;
   for (const event of pending) if (matches(event) && !recorded.has(event.event_id)) events.push(event);

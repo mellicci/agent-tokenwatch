@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { ensureDir, isWriteRefused } from './fs-util.mjs';
+import { ensureDir, isWriteRefused, readRegularFile } from './fs-util.mjs';
 
 // One lock per session state file, so the read-modify-write of that file is
 // done by one process at a time.
@@ -90,19 +90,11 @@ function processAlive(pid) {
 // and never through a link where the platform can refuse one; anything else
 // says nothing, and is then judged by its age alone.
 function readHolder(file) {
-  let fd;
   try {
-    const info = fs.lstatSync(file);
-    if (!info.isFile() || info.size > MAX_HOLDER_BYTES) return undefined;
-    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
-    const buffer = Buffer.alloc(MAX_HOLDER_BYTES);
-    const length = fs.readSync(fd, buffer, 0, MAX_HOLDER_BYTES, 0);
-    const holder = JSON.parse(buffer.subarray(0, length).toString('utf8'));
+    const holder = JSON.parse(readRegularFile(file, { maxBytes: MAX_HOLDER_BYTES, noLinks: true }).text);
     return holder && typeof holder === 'object' ? holder : undefined;
   } catch {
     return undefined;
-  } finally {
-    if (fd !== undefined) { try { fs.closeSync(fd); } catch {} }
   }
 }
 

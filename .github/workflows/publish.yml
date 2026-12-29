@@ -16,7 +16,7 @@ jobs:
   version:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Refuse to publish a tag that disagrees with package.json
         run: |
           tag="${GITHUB_REF_NAME#v}"
@@ -46,10 +46,12 @@ jobs:
       # attesting the tarball was built from this repo at this commit.
       id-token: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Node 24 because its bundled npm is new enough for trusted publishing;
+      # the tests above still cover Node 20 and 22.
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: 20
+          node-version: 24
           registry-url: https://registry.npmjs.org
       - run: npm ci --ignore-scripts
       # npm 11.5.1+ authenticates over OIDC when the package has trusted
@@ -59,13 +61,22 @@ jobs:
       # job produces a perfectly valid attestation for a malicious tarball, so
       # provenance proves where a build ran, not that it should have.
       #
-      # Configure it once at https://www.npmjs.com/package/agent-tokenwatch/access
-      # before the first tag, choosing this repository and this workflow file.
-      # Until that is done the publish step will fail to authenticate, which is
-      # the right failure: it does not silently fall back to a stored secret.
-      # A version already on npm - the first release was published by hand,
-      # before trusted publishing could be configured for the package - is
-      # left alone instead of failing the run.
+      # The npm that ships with Node is used as it is. Upgrading it here would
+      # mean installing an unpinned package into the job that holds the
+      # publishing token, so an npm too old for OIDC stops the run instead.
+      - name: Require an npm that can publish over OIDC
+        run: |
+          node -e '
+            const [major, minor, patch] = process.argv[1].split(".").map(Number);
+            const ok = major > 11 || (major === 11 && (minor > 5 || (minor === 5 && patch >= 1)));
+            if (!ok) { console.error(`npm ${process.argv[1]} is older than 11.5.1, which trusted publishing needs`); process.exit(1); }
+          ' "$(npm --version)"
+      # Trusted publishing is configured on npmjs.com for this repository and
+      # this workflow file. Without it the publish step fails to authenticate,
+      # which is the right failure: it does not silently fall back to a stored
+      # secret. A version already on npm - the first release was published by
+      # hand, before trusted publishing could be configured for the package -
+      # is left alone instead of failing the run.
       - name: Skip a version npm already has
         id: published
         run: |
@@ -75,7 +86,5 @@ jobs:
             echo "already=true" >> "$GITHUB_OUTPUT"
             echo "$name@$version is already on npm; nothing to publish."
           fi
-      - run: npm install -g npm@latest
-        if: steps.published.outputs.already != 'true'
       - run: npm publish --provenance --access public
         if: steps.published.outputs.already != 'true'

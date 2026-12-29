@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import { killProcessTrees, spawnPortable, spawnShellLine } from './spawn.mjs';
 import { parseArgv, boolOption, numberOption } from './args.mjs';
 import { rollingStatusFromState, turnReadings } from './aggregate.mjs';
@@ -59,6 +60,12 @@ function degradedFlush(flush) {
   };
 }
 
+// The accounting store's view over the ledger's rows, for reports over events.
+async function accountingView(config) {
+  const { withAccounting } = await import('./accounting/events.mjs');
+  return (events) => withAccounting(config, events);
+}
+
 async function payloadFrom({ positionals, options, startIndex = 0, stdinOptional = true }) {
   if (options.payload && options.payload !== true) return parseJsonPayload(String(options.payload), '--payload');
   const positional = positionals[startIndex];
@@ -67,13 +74,30 @@ async function payloadFrom({ positionals, options, startIndex = 0, stdinOptional
   return parseJsonPayload(text, 'stdin');
 }
 
-async function handleHook(args, config) {
+// Accounting never changes what a hook does or returns: it is loaded only for a
+// Claude session's start and end, and its failures are kept for `doctor`.
+async function accountFor(config, configFile, agent, eventName, payload) {
+  const event = payload?.hook_event_name ?? eventName;
+  if (!config.accounting || !(agent === 'claude' ? /^Session(Start|End)$/ : /^SessionStart$/).test(event) || !['claude', 'codex'].includes(agent)) return;
+  try {
+    const { accountHook } = await import('./accounting/hooks.mjs');
+    accountHook(config, configFile, eventName, payload, { agent });
+  } catch (error) {
+    try { (await import('./accounting/store.mjs')).recordError(config, 'hook', error); } catch {}
+    if (process.env.TOKENWATCH_DEBUG === '1') console.error(`tokenwatch hook: accounting failed: ${error.code ?? error.name}`);
+  }
+}
+
+async function handleHook(args, config, configFile) {
   const { positionals, options } = parseArgv(args);
   const agent = positionals[0];
   const eventName = positionals[1] || 'unknown';
   if (!agent) throw new Error('hook requires an agent name');
   try {
     const payload = await payloadFrom({ positionals, options, startIndex: 2 });
+    await accountFor(config, configFile, agent, eventName, payload);
+    // The Codex hook is for accounting alone: the ledger has Codex by its relay.
+    if (agent === 'codex' && eventName === 'SessionStart') return 0;
     const events = normalizeAgentPayload(agent, eventName, payload, config, 'hook');
     const results = storeEvents(events, config);
     // An update stored without the session lock is counted for `doctor`; under
@@ -84,6 +108,9 @@ async function handleHook(args, config) {
     if (options.json) process.stdout.write(jsonString({ ok: true, stored: results.filter((row) => row.stored).length }));
     return 0;
   } catch (error) {
+    if (config.accounting) {
+      try { (await import('./accounting/store.mjs')).recordError(config, 'hook', error); } catch {}
+    }
     if (boolOption(options.strict, false)) throw error;
     if (process.env.TOKENWATCH_DEBUG === '1') console.error(`tokenwatch hook ignored error: ${error.message}`);
     return 0;
@@ -384,13 +411,152 @@ async function handleAgents(args, config) {
   return 0;
 }
 
+// The accounting commands. `import --session` and
+// `sweep` read session files; `cost` and `tree` read what they stored.
+function jsonWanted(options) {
+  return boolOption(options.json, false) || options.format === 'json';
+}
+
+async function handleImportSession(options, config, env) {
+  if (typeof options.session !== 'string') {
+    process.stderr.write('usage: tokenwatch import --session <session id or file> [--json]\n');
+    return 1;
+  }
+  const [{ importSession }, { recordError }] = await Promise.all([import('./import/session.mjs'), import('./accounting/store.mjs')]);
+  let result;
+  try {
+    result = importSession(config, options.session, { env });
+  } catch (error) {
+    recordError(config, 'import', error);
+    throw error;
+  } finally {
+    if (options.slot !== undefined) (await import('./accounting/hooks.mjs')).releaseSlot(config, Number(options.slot));
+  }
+  const { exitCode, ...body } = result;
+  if (jsonWanted(options)) process.stdout.write(jsonString({ schema: 'tokenwatch-import/1', ...body }));
+  else if (exitCode) process.stderr.write('no session file found for that id or path\n');
+  else process.stdout.write(`${result.status}: ${result.agent} session ${result.session_id}${result.answers === undefined ? '' : `, ${result.answers} answers`}\n`);
+  return exitCode;
+}
+
+// `--folders FILE`: the folders each listed session is held against; they are
+// never printed. Undefined when not asked, null when the file is not usable.
+async function foldersOption(options) {
+  if (options.folders === undefined) return undefined;
+  const { readFolders } = await import('./accounting/scope.mjs');
+  const folders = typeof options.folders === 'string' ? readFolders(options.folders) : undefined;
+  if (folders) return folders;
+  process.stderr.write('tokenwatch: --folders takes a readable file with one absolute folder per line\n');
+  return null;
+}
+
+async function handleSweep(args, config, env) {
+  const [{ sweep }, { recordError }, { parseLabelArgs }] = await Promise.all([import('./import/session.mjs'), import('./accounting/store.mjs'), import('./accounting/run.mjs')]);
+  const parsed = parseLabelArgs(args);
+  // `--folder` and `--session` repeat.
+  const folders = [];
+  const sessions = [];
+  const rest = [];
+  let missing = false;
+  for (let index = 0; index < parsed.rest.length; index += 1) {
+    const found = /^--(folder|session)(?:=(.*))?$/s.exec(parsed.rest[index]);
+    if (!found) { rest.push(parsed.rest[index]); continue; }
+    const value = found[2] ?? parsed.rest[index += 1];
+    if (!value || value.startsWith('--')) missing = true;
+    else (found[1] === 'folder' ? folders : sessions).push(value);
+  }
+  const { options } = parseArgv(rest);
+  if (options.idsOut === true) missing = true;
+  const budget = options.budget === undefined ? undefined : Number(options.budget);
+  // A scope that cannot be read would widen the sweep or empty it.
+  if (parsed.dropped || missing || (budget !== undefined && !(budget >= 0))) {
+    process.stderr.write('usage: tokenwatch sweep [--since T] [--folder DIR]... [--label key=value]... [--session ID]... [--budget SECONDS] [--ids-out FILE] [--folders FILE] [--json]\n');
+    return 2;
+  }
+  const within = await foldersOption(options);
+  if (within === null) return 2;
+  let result;
+  try {
+    result = sweep(config, { env, since: sinceDate(String(options.since || '45d')), folders, sessions, labels: parsed.labels, budgetMs: budget === undefined ? undefined : budget * 1000, idsOut: options.idsOut, within });
+  } catch (error) {
+    recordError(config, 'sweep', error);
+    throw error;
+  }
+  if (jsonWanted(options)) process.stdout.write(jsonString({ schema: 'tokenwatch-sweep/1', ...result }));
+  else process.stdout.write(`${Object.entries(result).filter(([key]) => key !== 'others').map(([key, value]) => `${key}: ${key === 'ids_file' ? JSON.stringify(value) : value}`).join('\n')}\n`);
+  return result.failed || result.out_of_time ? 1 : 0;
+}
+
+async function handleCost(args, config, env) {
+  const [{ parseLabelArgs }, { costReport }, { formatCost }] = await Promise.all([
+    import('./accounting/run.mjs'), import('./accounting/report.mjs'), import('./accounting/render.mjs')
+  ]);
+  const parsed = parseLabelArgs(args);
+  // A label dropped from a question would widen the answer, so it is refused.
+  if (parsed.dropped) {
+    process.stderr.write('tokenwatch cost: --label takes key=value with a known key and a short word\n');
+    return 2;
+  }
+  const { options } = parseArgv(parsed.rest);
+  const session = typeof options.session === 'string' ? options.session : undefined;
+  if (!session && !parsed.given && !options.since && !options.until) {
+    process.stderr.write('usage: tokenwatch cost --session <id> | --label key=value [...] | --since T [--until T] [--json]\n');
+    return 2;
+  }
+  if (options.idsOut === true) {
+    process.stderr.write('tokenwatch cost: --ids-out takes a file path\n');
+    return 2;
+  }
+  // `--agents`, or `--agent X`: the sub-agents of one session.
+  if (options.agents !== undefined || options.agent !== undefined) {
+    const one = options.agent !== undefined;
+    if (!session || parsed.given || (one && (typeof options.agent !== 'string' || options.agents !== undefined))
+      || (!one && options.agents !== true) || options.idsOut !== undefined || options.folders !== undefined) {
+      process.stderr.write('usage: tokenwatch cost --session <id> --agents | --agent <id|main> [--rollup] [--since T] [--until T] [--json]\n');
+      return 2;
+    }
+    const [{ agentsReport }, { formatAgents }] = await Promise.all([import('./accounting/agents.mjs'), import('./accounting/render.mjs')]);
+    const answer = await agentsReport(config, {
+      env, session, agent: one ? options.agent : undefined, rollup: boolOption(options.rollup, false), full: boolOption(options.full, false),
+      since: options.since ? sinceDate(String(options.since)) : undefined,
+      until: options.until ? sinceDate(String(options.until)) : undefined
+    });
+    process.stdout.write(jsonWanted(options) ? jsonString(answer) : formatAgents(answer));
+    return 0;
+  }
+  const folders = await foldersOption(options);
+  if (folders === null) return 2;
+  const unread = options.idsOut === undefined ? undefined : [];
+  const report = await costReport(config, {
+    unread, folders, env, session, labels: parsed.labels, children: boolOption(options.children, true), full: boolOption(options.full, false),
+    since: options.since ? sinceDate(String(options.since)) : undefined,
+    until: options.until ? sinceDate(String(options.until)) : undefined
+  });
+  if (unread) report.ids_file = (await import('./accounting/ids-file.mjs')).writeIds(String(options.idsOut), unread);
+  process.stdout.write(jsonWanted(options) ? jsonString(report) : formatCost(report));
+  return 0;
+}
+
+async function handleTree(args, config, env) {
+  const { options } = parseArgv(args);
+  if (typeof options.session !== 'string') {
+    process.stderr.write('usage: tokenwatch tree --session <id> [--json]\n');
+    return 2;
+  }
+  const [{ treeReport }, { formatTree }] = await Promise.all([import('./accounting/report.mjs'), import('./accounting/render.mjs')]);
+  const report = await treeReport(config, { session: options.session, env });
+  process.stdout.write(jsonWanted(options) ? jsonString(report) : formatTree(report));
+  return 0;
+}
+
 // `tokenwatch import <agent>` (intent 06). What it prints holds counts, ids,
 // dates and the user's own session directory, never a session-file value.
 async function handleImport(args, config, env) {
   const { positionals, options } = parseArgv(args);
+  if (options.session !== undefined) return handleImportSession(options, config, env);
   const agent = { 'claude-code': 'claude', 'codex-cli': 'codex', 'github-copilot-cli': 'copilot' }[positionals[0]] ?? positionals[0];
   if (!['claude', 'codex', 'copilot'].includes(agent)) {
-    process.stderr.write('usage: tokenwatch import <claude|codex|copilot> [--check] [--dry-run] [--since 30d] [--accept-unverified] [--mapping <file>] [--keep-mapping <file>] [--export-mapping] [--undo <mapping id> [--run <run id>]] [--json]\n');
+    process.stderr.write('usage: tokenwatch import <claude|codex|copilot> [--check] [--dry-run] [--since 30d] [--accept-unverified] [--only-ledger-sessions] [--mapping <file>] [--keep-mapping <file>] [--export-mapping] [--undo <mapping id> [--run <run id>]] [--json]\n');
     return 1;
   }
   const [{ runImport }, { undoImport }, { exportMapping, keepMapping }] = await Promise.all([
@@ -452,6 +618,7 @@ async function handleImport(args, config, env) {
     dryRun: boolOption(options.dryRun, false),
     check: boolOption(options.check, false),
     acceptUnverified: boolOption(options.acceptUnverified, false),
+    onlyLedgerSessions: boolOption(options.onlyLedgerSessions, false),
     mappingFile: typeof options.mapping === 'string' ? options.mapping : undefined,
     env
   });
@@ -531,7 +698,11 @@ async function handleImport(args, config, env) {
   return result.exitCode;
 }
 
-async function handleAnalyze(args, config) {
+async function accountingGaps(config, env, since) {
+  return (await import('./accounting/gaps.mjs')).ledgerGaps(config, { env, since });
+}
+
+async function handleAnalyze(args, config, env) {
   const { options } = parseArgv(args);
   const [{ analyzeEvents, formatAuditMarkdown }, { rankGroups, turnConcentration, compactionSummary, comparePeriods }] = await Promise.all([
     import('./analyze.mjs'), import('./rank.mjs')
@@ -539,13 +710,17 @@ async function handleAnalyze(args, config) {
   const flush = tryFlushPendingTurns(config);
   const since = options.since ? sinceDate(options.since) : undefined;
   const agents = options.agent ? String(options.agent).split(',').map(normalizedAgentName) : undefined;
-  const events = await collectEvents(config, { since, agents, projectId: options.projectId }, { pending: flush.unflushed });
+  const refine = await accountingView(config);
+  const events = await collectEvents(config, { since, agents, projectId: options.projectId }, { pending: flush.unflushed, refine });
   // The period is grouped into turns once, and every section below reads the
   // same readings rather than grouping the whole period again.
   const readings = turnReadings(events);
   const report = analyzeEvents(events, config, { since, readings });
   const degraded = degradedFlush(flush);
   if (degraded) report.degraded = degraded;
+  const gaps = await accountingGaps(config, env, since);
+  // Named only when something is missing, so a whole ledger reads as before.
+  if (gaps.unknown.length) report.accounting = { complete: !gaps.incomplete, as_of_reading: gaps.asOfReading, unknown: gaps.unknown };
   // Ranked shares are computed here rather than left for a reader to total up.
   if (options.groupBy) {
     report.ranking = rankGroups(events, {
@@ -560,12 +735,12 @@ async function handleAnalyze(args, config) {
     if (!since) throw new Error('--compare requires --since so the prior window has a length to match');
     const span = Date.now() - new Date(since).getTime();
     const priorStart = new Date(new Date(since).getTime() - span).toISOString();
-    const prior = (await collectEvents(config, { since: priorStart, agents, projectId: options.projectId }, { pending: flush.unflushed }))
+    const prior = (await collectEvents(config, { since: priorStart, agents, projectId: options.projectId }, { pending: flush.unflushed, refine }))
       .filter((event) => event.ts < since);
     report.comparison = { current_since: since, prior_since: priorStart, ...comparePeriods(events, prior, { current: readings }) };
   }
   const format = String(options.format || (options.json ? 'json' : 'markdown')).toLowerCase();
-  const markdown = () => `${degraded ? `> note: ${degraded.note}\n\n` : ''}${formatAuditMarkdown(report)}`;
+  const markdown = () => `${degraded ? `> note: ${degraded.note}\n\n` : ''}${formatAuditMarkdown(report)}${report.accounting ? `\n## Not in these figures\n\n${gaps.asOfReading ? 'These figures are as of the reading: a session is still running, they may grow.\n\n' : ''}${gaps.unknown.map((item) => `- ${item.reason}: ${item.count}`).join('\n')}\n` : ''}`;
   outputText(format === 'json' ? jsonString(report) : markdown(), options.output);
   return 0;
 }
@@ -597,13 +772,14 @@ async function handleExperiment(args, config) {
   throw new Error(`Unknown experiment subcommand: ${subcommand}`);
 }
 
-async function handleExport(args, config) {
+async function handleExport(args, config, env) {
   const { options } = parseArgv(args);
   const { eventsToCsv } = await import('./export.mjs');
   const flush = tryFlushPendingTurns(config);
   const since = options.since ? sinceDate(options.since) : undefined;
   const agents = options.agent ? String(options.agent).split(',').map(normalizedAgentName) : undefined;
-  const events = await collectEvents(config, { since, agents, projectId: options.projectId }, { pending: flush.unflushed });
+  const refine = await accountingView(config);
+  const events = await collectEvents(config, { since, agents, projectId: options.projectId }, { pending: flush.unflushed, refine });
   const format = String(options.format || 'json').toLowerCase();
   const text = format === 'csv' ? eventsToCsv(events) : jsonString(events);
   outputText(text, options.output);
@@ -611,6 +787,8 @@ async function handleExport(args, config) {
   // is no field to carry the note without changing its shape. It goes to stderr.
   const degraded = degradedFlush(flush);
   if (degraded) process.stderr.write(`tokenwatch export: note: ${degraded.note}\n`);
+  const gaps = await accountingGaps(config, env, since);
+  if (gaps.unknown.length) process.stderr.write(`tokenwatch export: ${gaps.asOfReading ? 'as of the reading' : gaps.incomplete ? 'incomplete' : 'note'}: ${gaps.unknown.map((item) => `${item.reason} x${item.count}`).join(', ')}\n`);
   return 0;
 }
 
@@ -808,7 +986,7 @@ export async function main(argv = process.argv.slice(2), injected = {}) {
   const { env = process.env } = injected;
   const { positionals, options, passthrough } = parseArgv(argv);
   const command = positionals[0] || (options.version ? 'version' : options.help ? 'help' : 'help');
-  if (command === 'help' || options.help) { process.stdout.write(HELP); return 0; }
+  if (command === 'help' || (options.help && command !== 'run')) { process.stdout.write(HELP); return 0; }
   if (command === 'version') { process.stdout.write(`${PACKAGE_VERSION}\n`); return 0; }
   // A `doctor` probe of an installed hook or status-line command: it proves the
   // agent's shell parsed the command and reached this dispatcher with the right
@@ -831,17 +1009,36 @@ export async function main(argv = process.argv.slice(2), injected = {}) {
   // uses the defaults in memory, and writes neither config.json nor merged
   // defaults. Every other command creates the file on first use, because the
   // random projectSalt in it keeps HMAC project identities stable.
-  const loaded = injected.config
-    ? { config: injected.config, file: injected.configFile ?? '(injected)' }
-    : loadConfig({ env, create: command !== 'doctor' });
+  let loaded;
+  try {
+    loaded = injected.config
+      ? { config: injected.config, file: injected.configFile ?? '(injected)' }
+      : loadConfig({ env, create: command !== 'doctor' });
+  } catch (error) {
+    // `run` runs the command whatever is wrong here; it only records less.
+    if (command === 'run') {
+      process.stderr.write(`tokenwatch run: the config cannot be read (${error.code ?? error.name}); running without recording the run\n`);
+      return (await import('./accounting/run.mjs')).runLabelled(undefined, argv.slice(argv.indexOf(command) + 1), env);
+    }
+    if (command !== 'hook') throw error;
+    if (env.TOKENWATCH_DEBUG === '1') console.error(`tokenwatch hook ignored error: ${error.message}`);
+    return 0;
+  }
   const { config, file: configFile } = loaded;
   const rest = argv.slice(argv.indexOf(command) + 1);
+  if (options.background === true) {
+    try { os.setPriority(10); } catch {}
+  }
   switch (command) {
-    case 'hook': return handleHook(rest, config);
+    case 'hook': return handleHook(rest, config, configFile);
     case 'status': return handleStatus(rest, config, env);
-    case 'analyze': return handleAnalyze(rest, config);
+    case 'analyze': return handleAnalyze(rest, config, env);
     case 'import': return handleImport(rest, config, env);
-    case 'export': return handleExport(rest, config);
+    case 'sweep': return handleSweep(rest, config, env);
+    case 'cost': return handleCost(rest, config, env);
+    case 'tree': return handleTree(rest, config, env);
+    case 'run': return (await import('./accounting/run.mjs')).runLabelled(config, rest, env);
+    case 'export': return handleExport(rest, config, env);
     case 'prune': return handlePrune(rest, config);
     case 'repair': {
       const parsed = parseArgv(rest);

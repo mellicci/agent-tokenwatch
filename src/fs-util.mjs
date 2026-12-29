@@ -92,6 +92,34 @@ export function readJsonc(file, fallback = null) {
   return doc.value;
 }
 
+// A whole file read through one open handle, so the type and size that are
+// checked belong to the file that is read, not to whatever the path names a
+// moment later. Refusals are thrown with a code, the way fs.readFileSync
+// reports its own failures, and carry the handle's stat: EISDIR for a
+// directory, EINVAL for any other file that is not regular, EFBIG past
+// `maxBytes`, and with `noLinks` ELOOP for a path that is itself a symbolic
+// link - refused by the open where the platform has O_NOFOLLOW, checked right
+// after it where it does not (Windows). The open is non-blocking, so a FIFO
+// left at the path is refused instead of waiting forever for a writer.
+export function readRegularFile(file, { maxBytes = Infinity, noLinks = false } = {}) {
+  const { O_RDONLY, O_NONBLOCK = 0, O_NOFOLLOW = 0 } = fs.constants;
+  const fd = fs.openSync(file, O_RDONLY | O_NONBLOCK | (noLinks ? O_NOFOLLOW : 0));
+  try {
+    const stat = fs.fstatSync(fd);
+    const refuse = (code, why) => Object.assign(new Error(`${code}: ${why}, read '${file}'`), { code, path: file, stat });
+    if (stat.isDirectory()) throw refuse('EISDIR', 'illegal operation on a directory');
+    if (!stat.isFile()) throw refuse('EINVAL', 'not a regular file');
+    if (noLinks && fs.lstatSync(file).isSymbolicLink()) throw refuse('ELOOP', 'a symbolic link');
+    if (stat.size > maxBytes) throw refuse('EFBIG', `larger than ${maxBytes} bytes`);
+    const data = fs.readFileSync(fd);
+    // A file that grew after the fstat is still held to the same limit.
+    if (data.length > maxBytes) throw refuse('EFBIG', `larger than ${maxBytes} bytes`);
+    return { stat, text: data.toString('utf8') };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 // A config file that is a symlink is the ordinary dotfiles pattern: the user
 // keeps `~/.claude/settings.json` pointing into a tracked repository. Renaming
 // over it would replace the link with a regular file and quietly detach their
@@ -152,7 +180,11 @@ function writeAtomic(file, contents, mode, followSymlink) {
       return;
     } catch (error) {
       lastError = error;
-      if (error?.code !== 'EEXIST') throw error;
+      if (error?.code !== 'EEXIST') {
+        // What this call began is not left behind (a full disk, a refused rename).
+        try { fs.unlinkSync(temp); } catch {}
+        throw error;
+      }
     }
   }
   throw new Error(`Cannot create a temporary file beside ${target}: ${lastError?.code ?? 'EEXIST'}`);

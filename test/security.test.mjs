@@ -14,7 +14,7 @@ import { eventsToCsv } from '../src/export.mjs';
 import { normalizeOtlp } from '../src/normalize/index.mjs';
 import { decodeOtlpLogsExportRequest } from '../src/otlp-protobuf.mjs';
 import { loadState, sessionStateFile } from '../src/store.mjs';
-import { identityPath } from '../src/fs-util.mjs';
+import { identityPath, readRegularFile } from '../src/fs-util.mjs';
 import { symlinkUnavailable, tempDir, testConfig } from './helpers.mjs';
 
 function paths(root) {
@@ -171,7 +171,7 @@ test('the relay is never recorded as its own predecessor', () => {
 // serialises each element as a TOML basic string, which doubles every
 // backslash, so the file holds `C:\\Users\\...` while the path is `C:\Users\...`.
 // Built explicitly so the Windows behaviour is tested on every OS.
-const WINDOWS_CLI = 'C:\\Users\\carhe\\AppData\\Roaming\\npm\\node_modules\\agent-tokenwatch\\bin\\tokenwatch.mjs';
+const WINDOWS_CLI = 'C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\agent-tokenwatch\\bin\\tokenwatch.mjs';
 const WINDOWS_NODE = 'C:\\Program Files\\nodejs\\node.exe';
 function windowsRelayLine(installIdentifier) {
   const argv = [WINDOWS_NODE, WINDOWS_CLI, 'notify-relay', '--agent', 'codex', '--install', installIdentifier];
@@ -256,9 +256,9 @@ test('the CLI path is recognised in any Windows spelling, and case matters only 
   assert.equal(isTokenwatchRelay([WINDOWS_NODE, WINDOWS_CLI.toLowerCase()], win32), true, 'drive and folder case is folded');
   assert.equal(isTokenwatchRelay([WINDOWS_NODE, WINDOWS_CLI.replaceAll('\\', '/')], win32), true, 'forward slashes are the same path');
   assert.equal(isTokenwatchRelay([WINDOWS_NODE, 'C:\\Tools\\notify.exe', '--flag'], win32), false, 'a stranger\'s notifier is not ours');
-  const posix = { cliPath: '/home/carhe/tw/bin/tokenwatch.mjs', platform: 'linux' };
-  assert.equal(isTokenwatchRelay(['/usr/bin/node', '/home/carhe/tw/lib/../bin/tokenwatch.mjs'], posix), true, 'the path is normalised');
-  assert.equal(isTokenwatchRelay(['/usr/bin/node', '/home/Carhe/tw/bin/tokenwatch.mjs'], posix), false, 'POSIX paths are case-sensitive');
+  const posix = { cliPath: '/home/me/tw/bin/tokenwatch.mjs', platform: 'linux' };
+  assert.equal(isTokenwatchRelay(['/usr/bin/node', '/home/me/tw/lib/../bin/tokenwatch.mjs'], posix), true, 'the path is normalised');
+  assert.equal(isTokenwatchRelay(['/usr/bin/node', '/home/Me/tw/bin/tokenwatch.mjs'], posix), false, 'POSIX paths are case-sensitive');
   assert.equal(isTokenwatchRelay(['/usr/bin/my-notifier', 'notify-relay'], posix), true, 'the relay subcommand alone marks our relay');
 });
 
@@ -547,7 +547,6 @@ test('a settings file nested deeper than the cap is refused, not parsed', () => 
 // a Claude settings file can carry credentials in `env` (intent 18, D1).
 test('the install record and install output never carry a settings value Tokenwatch did not replace', () => {
   const root = tempDir();
-  const config = testConfig(path.join(root, 'state'));
   const settings = { env: { TOKEN: 'POISON-SETTINGS-VALUE' }, statusLine: { type: 'command', command: 'someone-else' } };
   fs.writeFileSync(paths(root).claudeSettings, JSON.stringify(settings, null, 2));
   fs.writeFileSync(paths(root).copilotConfig, '{\n  // POISON-SETTINGS-VALUE in a comment\n  "theme": "dark"\n}\n');
@@ -586,15 +585,16 @@ test('a symlinked skill destination in a checkout is refused, not followed', { s
   // Compared with itself rather than with 0o600: Windows keeps only a
   // read-only bit, so the same file reports 0o666 there, and the property is
   // that the installer did not change the mode, whatever the platform calls it.
-  const modeBefore = fs.statSync(secret).mode;
+  const modeBefore = readRegularFile(secret).stat.mode;
   const destination = path.join(paths(root).claudeSkills, 'tw-cost-drivers-basics', 'SKILL.md');
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   fs.symlinkSync(secret, destination);
 
   const record = install(config, options(root, { agents: 'claude', force: true }));
 
-  assert.equal(fs.readFileSync(secret, 'utf8'), secretText, 'the link target must be untouched');
-  const modeAfter = fs.statSync(secret).mode;
+  const after = readRegularFile(secret);
+  assert.equal(after.text, secretText, 'the link target must be untouched');
+  const modeAfter = after.stat.mode;
   assert.equal(modeAfter, modeBefore,
     `and must keep its mode: was ${modeBefore.toString(8)}, now ${modeAfter.toString(8)}`);
   const entry = (record.claudeSkills ?? []).find((skill) => skill.name === 'tw-cost-drivers-basics');
@@ -790,4 +790,39 @@ test('both execution resolvers treat an unreadable install record as no record',
   assert.equal(priorCodexNotify(config, 'user'), null);
   assert.throws(() => install(config, { agents: 'claude', scope: 'user', claudeSettings: path.join(root, 's.json'), claudeSkills: path.join(root, 'sk') }),
     /Cannot read JSON/, 'install still refuses to overwrite a record it cannot read');
+});
+
+// The flagged reads (settings, skill backups, mappings, lock holders) check a
+// file and read it through one handle, so what was checked is what is read.
+test('a guarded read reads a regular file and refuses a directory or an oversized file by code', () => {
+  const root = tempDir();
+  const file = path.join(root, 'plain.json');
+  fs.writeFileSync(file, '{"a":1}');
+  const read = readRegularFile(file, { maxBytes: 7 });
+  assert.equal(read.text, '{"a":1}');
+  assert.equal(read.stat.size, 7);
+  assert.throws(() => readRegularFile(root), { code: 'EISDIR' });
+  const tooLarge = (() => { try { readRegularFile(file, { maxBytes: 6 }); } catch (error) { return error; } })();
+  assert.equal(tooLarge?.code, 'EFBIG');
+  assert.equal(tooLarge.stat.size, 7, 'the refusal carries the stat of the file it measured');
+  assert.throws(() => readRegularFile(path.join(root, 'absent.json')), { code: 'ENOENT' });
+});
+
+test('a guarded read with noLinks refuses a symbolic link, and follows one without it', { skip: symlinkUnavailable() }, () => {
+  const root = tempDir();
+  const target = path.join(root, 'target.json');
+  const link = path.join(root, 'link.json');
+  fs.writeFileSync(target, '{}');
+  fs.symlinkSync(target, link);
+  assert.throws(() => readRegularFile(link, { noLinks: true }), { code: 'ELOOP' });
+  assert.equal(readRegularFile(link).text, '{}');
+});
+
+test('a guarded read refuses a FIFO at once instead of waiting for a writer', { skip: process.platform === 'win32', timeout: 10_000 }, () => {
+  const root = tempDir();
+  const fifo = path.join(root, 'holder.lock');
+  const made = spawnSync('mkfifo', [fifo]);
+  if (made.status !== 0) return;
+  assert.throws(() => readRegularFile(fifo), { code: 'EINVAL' });
+  assert.throws(() => readRegularFile(fifo, { noLinks: true, maxBytes: 512 }), { code: 'EINVAL' });
 });
